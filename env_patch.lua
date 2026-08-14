@@ -6,22 +6,16 @@ settings.add("rtpax.vcvars_args", "", "Arguments to pass to vcvars64.bat")
 -- change that it makes.  A later shell can use the cached result only when
 -- all of those variables still have exactly the same input values.
 
-local cache_header = "RTPAX_VCVARS_CACHE_V1"
+local cache_header = "RTPAX_VCVARS_CACHE_V3"
+local inputs_header = "RTPAX_VCVARS_INPUTS_V1"
 local success_marker = "__RTPAX_VCVARS_SUCCEEDED_7F0C4D92__"
 
 local function warn(message)
 	io.stderr:write("env_patch.lua: " .. message .. "\n")
 end
 
-local function script_directory()
-	local source = debug.getinfo(1, "S").source
-	if source:sub(1, 1) == "@" then
-		source = source:sub(2)
-	end
-	return source:match("^(.*)[\\/]") or "."
-end
-
-local cache_path = script_directory() .. "\\vcvars64.env.cache"
+local local_app_data = clink.get_env("LOCALAPPDATA")
+local cache_directory = local_app_data and (local_app_data .. "\\clink\\envcache") or nil
 
 local function file_exists(filename)
 	local file = io.open(filename, "rb")
@@ -126,7 +120,73 @@ local function snapshot_environment(command)
 	return environment
 end
 
-local function read_cache(vcvars_path, vcvars_args)
+local function checksum_parts(parts)
+	local checksum = 0
+	local function add(text)
+		for index = 1, #text do
+			checksum = (checksum * 65599 + text:byte(index)) % 4294967296
+		end
+		checksum = (checksum * 65599) % 4294967296
+	end
+
+	for _, part in ipairs(parts) do
+		add(part)
+	end
+	return string.format("%08x", checksum)
+end
+
+local function environment_checksum(environment, input_names)
+	local parts = {}
+	for _, name in ipairs(input_names) do
+		local entry = environment[name]
+		parts[#parts + 1] = name
+		parts[#parts + 1] = entry and "1" or "0"
+		parts[#parts + 1] = entry and entry.value or ""
+	end
+	return checksum_parts(parts)
+end
+
+local function inputs_path_for(vcvars_path, vcvars_args)
+	local checksum = checksum_parts({ vcvars_path:lower(), vcvars_args })
+	return cache_directory .. "\\" .. checksum .. ".inputs"
+end
+
+local function cache_path_for(environment, input_names)
+	return cache_directory .. "\\" .. environment_checksum(environment, input_names) .. ".env.cache"
+end
+
+local function read_inputs(vcvars_path, vcvars_args)
+	local file = io.open(inputs_path_for(vcvars_path, vcvars_args), "rb")
+	if not file then
+		return nil
+	end
+
+	local header = file:read("*l")
+	local encoded_path = file:read("*l")
+	local encoded_args = file:read("*l")
+	if header then header = header:gsub("\r$", "") end
+	if encoded_path then encoded_path = encoded_path:gsub("\r$", "") end
+	if encoded_args then encoded_args = encoded_args:gsub("\r$", "") end
+	if header ~= inputs_header or not encoded_path or not encoded_args or
+		hex_decode(encoded_path) ~= vcvars_path or hex_decode(encoded_args) ~= vcvars_args then
+		file:close()
+		return nil
+	end
+
+	local names = {}
+	for line in file:lines() do
+		local name = hex_decode(line:gsub("\r$", ""))
+		if not name then
+			file:close()
+			return nil
+		end
+		names[#names + 1] = name
+	end
+	file:close()
+	return names
+end
+
+local function read_cache(cache_path, vcvars_path, vcvars_args, input_names)
 	local file = io.open(cache_path, "rb")
 	if not file then
 		return nil
@@ -167,25 +227,32 @@ local function read_cache(vcvars_path, vcvars_args)
 		}
 	end
 	file:close()
+	if #changes ~= #input_names then
+		return nil
+	end
+	for index, change in ipairs(changes) do
+		if change.name:lower() ~= input_names[index] then return nil end
+	end
 	return changes
 end
 
-local function cache_is_applicable(changes)
+local function cache_matches(changes, environment, field)
 	for _, change in ipairs(changes) do
-		if clink.get_env(change.name) ~= change.before then
+		local entry = environment[change.name:lower()]
+		local value = entry and entry.value or nil
+		if value ~= change[field] then
 			return false
 		end
 	end
 	return true
 end
 
-local function cache_is_already_applied(changes)
-	for _, change in ipairs(changes) do
-		if clink.get_env(change.name) ~= change.after then
-			return false
-		end
-	end
-	return true
+local function cache_is_applicable(changes, environment)
+	return cache_matches(changes, environment, "before")
+end
+
+local function cache_is_already_applied(changes, environment)
+	return cache_matches(changes, environment, "after")
 end
 
 local function apply_changes(changes)
@@ -199,7 +266,7 @@ local function unique_suffix()
 end
 
 local function capture_vcvars_environment(vcvars_path, vcvars_args)
-	local runner = cache_path .. ".run." .. unique_suffix() .. ".cmd"
+	local runner = cache_directory .. "\\vcvars64.run." .. unique_suffix() .. ".cmd"
 	local file = io.open(runner, "wb")
 	if not file then
 		return nil, "could not create temporary vcvars runner"
@@ -249,7 +316,31 @@ local function calculate_changes(before, after)
 	return changes
 end
 
-local function write_cache(vcvars_path, vcvars_args, changes)
+local function write_inputs(vcvars_path, vcvars_args, input_names)
+	local inputs_path = inputs_path_for(vcvars_path, vcvars_args)
+	local temporary = inputs_path .. ".tmp." .. unique_suffix()
+	local file = io.open(temporary, "wb")
+	if not file then
+		return false
+	end
+
+	file:write(inputs_header, "\r\n")
+	file:write(hex_encode(vcvars_path), "\r\n")
+	file:write(hex_encode(vcvars_args), "\r\n")
+	for _, name in ipairs(input_names) do
+		file:write(hex_encode(name), "\r\n")
+	end
+	file:close()
+
+	os.remove(inputs_path)
+	if not os.rename(temporary, inputs_path) then
+		os.remove(temporary)
+		return false
+	end
+	return true
+end
+
+local function write_cache(cache_path, vcvars_path, vcvars_args, changes)
 	local temporary = cache_path .. ".tmp." .. unique_suffix()
 	local file = io.open(temporary, "wb")
 	if not file then
@@ -283,6 +374,11 @@ local function initialize()
 		return
 	end
 	_G.rtpax_vcvars_applied = true
+	if not cache_directory then
+		warn("LOCALAPPDATA is not set")
+		return
+	end
+	os.mkdir(cache_directory)
 
 	local vcvars_path, find_error = find_vcvars64()
 	if not vcvars_path then
@@ -291,27 +387,43 @@ local function initialize()
 	end
 	local vcvars_args = settings.get("rtpax.vcvars_args") or ""
 
-	local changes = read_cache(vcvars_path, vcvars_args)
-	if changes then
-		if cache_is_applicable(changes) then
-			apply_changes(changes)
-			return
-		elseif cache_is_already_applied(changes) then
-			return
+	local before = snapshot_environment()
+	if not before then
+		warn("could not read the environment")
+		return
+	end
+	local input_names = read_inputs(vcvars_path, vcvars_args)
+	if input_names then
+		local cache_path = cache_path_for(before, input_names)
+		local changes = read_cache(cache_path, vcvars_path, vcvars_args, input_names)
+		if changes then
+			if cache_is_applicable(changes, before) then
+				apply_changes(changes)
+				return
+			elseif cache_is_already_applied(changes, before) then
+				return
+			end
 		end
 	end
 
-	local before = snapshot_environment()
 	local after, capture_error = capture_vcvars_environment(vcvars_path, vcvars_args)
-	if not before or not after then
+	if not after then
 		warn(capture_error or "could not read the environment")
 		return
 	end
 
-	changes = calculate_changes(before, after)
+	local changes = calculate_changes(before, after)
+	input_names = {}
+	for _, change in ipairs(changes) do
+		input_names[#input_names + 1] = change.name:lower()
+	end
+	local cache_path = cache_path_for(before, input_names)
 	apply_changes(changes)
-	if not write_cache(vcvars_path, vcvars_args, changes) then
+	if not write_cache(cache_path, vcvars_path, vcvars_args, changes) then
 		warn("could not write " .. cache_path)
+	end
+	if not write_inputs(vcvars_path, vcvars_args, input_names) then
+		warn("could not write vcvars input manifest")
 	end
 end
 
