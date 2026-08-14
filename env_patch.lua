@@ -2,12 +2,11 @@ settings.add("rtpax.vcvars", true, "Apply vcvars environment changes on startup"
 settings.add("rtpax.vcvars_path", "", "Path to vcvars64.bat (empty means auto-detect)")
 settings.add("rtpax.vcvars_args", "", "Arguments to pass to vcvars64.bat")
 
--- vcvars64.bat is relatively slow.  Record both sides of every environment
--- change that it makes.  A later shell can use the cached result only when
--- all of those variables still have exactly the same input values.
+-- vcvars64.bat is relatively slow.  Record exact changes and reusable
+-- prepend/append transformations.  A later shell needs to match only the
+-- exact inputs; list transformations preserve its current value.
 
-local cache_header = "RTPAX_VCVARS_CACHE_V3"
-local inputs_header = "RTPAX_VCVARS_INPUTS_V1"
+local cache_header = "RTPAX_VCVARS_CACHE_V4"
 local success_marker = "__RTPAX_VCVARS_SUCCEEDED_7F0C4D92__"
 
 local function warn(message)
@@ -146,47 +145,13 @@ local function environment_checksum(environment, input_names)
 	return checksum_parts(parts)
 end
 
-local function inputs_path_for(vcvars_path, vcvars_args)
-	local checksum = checksum_parts({ vcvars_path:lower(), vcvars_args })
-	return cache_directory .. "\\" .. checksum .. ".inputs"
+local function cache_path_for(environment, input_names, vcvars_path, vcvars_args)
+	local source_checksum = checksum_parts({ vcvars_path:lower(), vcvars_args })
+	return cache_directory .. "\\" .. source_checksum .. "." ..
+		environment_checksum(environment, input_names) .. ".env.cache"
 end
 
-local function cache_path_for(environment, input_names)
-	return cache_directory .. "\\" .. environment_checksum(environment, input_names) .. ".env.cache"
-end
-
-local function read_inputs(vcvars_path, vcvars_args)
-	local file = io.open(inputs_path_for(vcvars_path, vcvars_args), "rb")
-	if not file then
-		return nil
-	end
-
-	local header = file:read("*l")
-	local encoded_path = file:read("*l")
-	local encoded_args = file:read("*l")
-	if header then header = header:gsub("\r$", "") end
-	if encoded_path then encoded_path = encoded_path:gsub("\r$", "") end
-	if encoded_args then encoded_args = encoded_args:gsub("\r$", "") end
-	if header ~= inputs_header or not encoded_path or not encoded_args or
-		hex_decode(encoded_path) ~= vcvars_path or hex_decode(encoded_args) ~= vcvars_args then
-		file:close()
-		return nil
-	end
-
-	local names = {}
-	for line in file:lines() do
-		local name = hex_decode(line:gsub("\r$", ""))
-		if not name then
-			file:close()
-			return nil
-		end
-		names[#names + 1] = name
-	end
-	file:close()
-	return names
-end
-
-local function read_cache(cache_path, vcvars_path, vcvars_args, input_names)
+local function read_cache(cache_path, vcvars_path, vcvars_args)
 	local file = io.open(cache_path, "rb")
 	if not file then
 		return nil
@@ -209,55 +174,126 @@ local function read_cache(cache_path, vcvars_path, vcvars_args, input_names)
 	end
 
 	local changes = {}
+	local names = {}
 	for line in file:lines() do
 		line = line:gsub("\r$", "")
-		local encoded_name, before_present, encoded_before, after_present, encoded_after =
-			line:match("^V\t([^\t]*)\t([01])\t([^\t]*)\t([01])\t(.*)$")
-		local name = encoded_name and hex_decode(encoded_name)
-		local before = encoded_before and hex_decode(encoded_before)
-		local after = encoded_after and hex_decode(encoded_after)
-		if not name or not before or not after then
-			file:close()
-			return nil
+		local encoded_name, encoded_prefix, encoded_suffix =
+			line:match("^L\t([^\t]*)\t([^\t]*)\t(.*)$")
+		if encoded_name then
+			local name = hex_decode(encoded_name)
+			local prefix = hex_decode(encoded_prefix)
+			local suffix = hex_decode(encoded_suffix)
+			local key = name and name:lower()
+			if not name or not prefix or not suffix or names[key] or
+				(prefix == "" and suffix == "") then
+				file:close()
+				return nil
+			end
+			names[key] = true
+			changes[#changes + 1] = {
+				kind = "list",
+				name = name,
+				prefix = prefix,
+				suffix = suffix,
+			}
+		else
+			local before_present, encoded_before, after_present, encoded_after
+			encoded_name, before_present, encoded_before, after_present, encoded_after =
+				line:match("^V\t([^\t]*)\t([01])\t([^\t]*)\t([01])\t(.*)$")
+			local name = encoded_name and hex_decode(encoded_name)
+			local before = encoded_before and hex_decode(encoded_before)
+			local after = encoded_after and hex_decode(encoded_after)
+			local key = name and name:lower()
+			if not name or not before or not after or names[key] then
+				file:close()
+				return nil
+			end
+			names[key] = true
+			changes[#changes + 1] = {
+				kind = "exact",
+				name = name,
+				before = before_present == "1" and before or nil,
+				after = after_present == "1" and after or nil,
+			}
 		end
-		changes[#changes + 1] = {
-			name = name,
-			before = before_present == "1" and before or nil,
-			after = after_present == "1" and after or nil,
-		}
 	end
 	file:close()
-	if #changes ~= #input_names then
-		return nil
-	end
-	for index, change in ipairs(changes) do
-		if change.name:lower() ~= input_names[index] then return nil end
-	end
 	return changes
 end
 
-local function cache_matches(changes, environment, field)
+local function read_caches(vcvars_path, vcvars_args)
+	local caches = {}
+	local pipe = io.popen('dir /b /a-d "' .. cache_directory .. '\\*.env.cache" 2>nul')
+	if not pipe then
+		return caches
+	end
+	for filename in pipe:lines() do
+		local path = cache_directory .. "\\" .. filename:gsub("\r$", "")
+		local changes = read_cache(path, vcvars_path, vcvars_args)
+		if changes then
+			caches[#caches + 1] = changes
+		end
+	end
+	pipe:close()
+	return caches
+end
+
+local function list_transform_is_applied(change, value)
+	if not value or value == "" or #value < #change.prefix + #change.suffix then
+		return false
+	end
+	local folded_value = value:lower()
+	if change.prefix ~= "" and
+		folded_value:sub(1, #change.prefix) ~= change.prefix:lower() then
+		return false
+	end
+	if change.suffix ~= "" and
+		folded_value:sub(-#change.suffix) ~= change.suffix:lower() then
+		return false
+	end
+	return #value > #change.prefix + #change.suffix
+end
+
+local function cache_is_applicable(changes, environment)
 	for _, change in ipairs(changes) do
 		local entry = environment[change.name:lower()]
 		local value = entry and entry.value or nil
-		if value ~= change[field] then
+		if change.kind == "list" then
+			if not value or value == "" then
+				return false
+			end
+		elseif value ~= change.before then
 			return false
 		end
 	end
 	return true
 end
 
-local function cache_is_applicable(changes, environment)
-	return cache_matches(changes, environment, "before")
-end
-
 local function cache_is_already_applied(changes, environment)
-	return cache_matches(changes, environment, "after")
+	for _, change in ipairs(changes) do
+		local entry = environment[change.name:lower()]
+		local value = entry and entry.value or nil
+		if change.kind == "list" then
+			if not list_transform_is_applied(change, value) then
+				return false
+			end
+		elseif value ~= change.after then
+			return false
+		end
+	end
+	return true
 end
 
 local function apply_changes(changes)
 	for _, change in ipairs(changes) do
-		os.setenv(change.name, change.after)
+		if change.kind == "list" then
+			local value = clink.get_env(change.name)
+			if not list_transform_is_applied(change, value) then
+				os.setenv(change.name, change.prefix .. value .. change.suffix)
+			end
+		else
+			os.setenv(change.name, change.after)
+		end
 	end
 end
 
@@ -297,47 +333,62 @@ local function calculate_changes(before, after)
 	for name in pairs(after) do names[name] = true end
 
 	local changes = {}
+	local function find_list_transform(old_value, new_value)
+		if not old_value or old_value == "" or not new_value then
+			return nil
+		end
+
+		local folded_old = old_value:lower()
+		local folded_new = new_value:lower()
+		local found_prefix, found_suffix
+		local start = 1
+		while true do
+			local first, last = folded_new:find(folded_old, start, true)
+			if not first then break end
+			local prefix = new_value:sub(1, first - 1)
+			local suffix = new_value:sub(last + 1)
+			local prefix_boundary = prefix == "" or prefix:sub(-1) == ";"
+			local suffix_boundary = suffix == "" or suffix:sub(1, 1) == ";"
+			if prefix_boundary and suffix_boundary and (prefix ~= "" or suffix ~= "") then
+				-- More than one valid occurrence would bake the original value into
+				-- the prefix or suffix, so retain exact-value behavior in that case.
+				if found_prefix then return nil end
+				found_prefix, found_suffix = prefix, suffix
+			end
+			start = first + 1
+		end
+		return found_prefix, found_suffix
+	end
+
 	for key in pairs(names) do
 		local old = before[key]
 		local new = after[key]
 		local old_value = old and old.value or nil
 		local new_value = new and new.value or nil
 		if old_value ~= new_value then
-			changes[#changes + 1] = {
-				name = (new and new.name) or old.name,
-				before = old_value,
-				after = new_value,
-			}
+			local name = (new and new.name) or old.name
+			local prefix, suffix = find_list_transform(old_value, new_value)
+			if prefix then
+				changes[#changes + 1] = {
+					kind = "list",
+					name = name,
+					prefix = prefix,
+					suffix = suffix,
+				}
+			else
+				changes[#changes + 1] = {
+					kind = "exact",
+					name = name,
+					before = old_value,
+					after = new_value,
+				}
+			end
 		end
 	end
 	table.sort(changes, function(left, right)
 		return left.name:lower() < right.name:lower()
 	end)
 	return changes
-end
-
-local function write_inputs(vcvars_path, vcvars_args, input_names)
-	local inputs_path = inputs_path_for(vcvars_path, vcvars_args)
-	local temporary = inputs_path .. ".tmp." .. unique_suffix()
-	local file = io.open(temporary, "wb")
-	if not file then
-		return false
-	end
-
-	file:write(inputs_header, "\r\n")
-	file:write(hex_encode(vcvars_path), "\r\n")
-	file:write(hex_encode(vcvars_args), "\r\n")
-	for _, name in ipairs(input_names) do
-		file:write(hex_encode(name), "\r\n")
-	end
-	file:close()
-
-	os.remove(inputs_path)
-	if not os.rename(temporary, inputs_path) then
-		os.remove(temporary)
-		return false
-	end
-	return true
 end
 
 local function write_cache(cache_path, vcvars_path, vcvars_args, changes)
@@ -351,13 +402,21 @@ local function write_cache(cache_path, vcvars_path, vcvars_args, changes)
 	file:write(hex_encode(vcvars_path), "\r\n")
 	file:write(hex_encode(vcvars_args), "\r\n")
 	for _, change in ipairs(changes) do
-		file:write(
-			"V\t", hex_encode(change.name),
-			"\t", change.before == nil and "0" or "1",
-			"\t", hex_encode(change.before or ""),
-			"\t", change.after == nil and "0" or "1",
-			"\t", hex_encode(change.after or ""), "\r\n"
-		)
+		if change.kind == "list" then
+			file:write(
+				"L\t", hex_encode(change.name),
+				"\t", hex_encode(change.prefix),
+				"\t", hex_encode(change.suffix), "\r\n"
+			)
+		else
+			file:write(
+				"V\t", hex_encode(change.name),
+				"\t", change.before == nil and "0" or "1",
+				"\t", hex_encode(change.before or ""),
+				"\t", change.after == nil and "0" or "1",
+				"\t", hex_encode(change.after or ""), "\r\n"
+			)
+		end
 	end
 	file:close()
 
@@ -392,17 +451,16 @@ local function initialize()
 		warn("could not read the environment")
 		return
 	end
-	local input_names = read_inputs(vcvars_path, vcvars_args)
-	if input_names then
-		local cache_path = cache_path_for(before, input_names)
-		local changes = read_cache(cache_path, vcvars_path, vcvars_args, input_names)
-		if changes then
-			if cache_is_applicable(changes, before) then
-				apply_changes(changes)
-				return
-			elseif cache_is_already_applied(changes, before) then
-				return
-			end
+	local caches = read_caches(vcvars_path, vcvars_args)
+	for _, changes in ipairs(caches) do
+		if cache_is_already_applied(changes, before) then
+			return
+		end
+	end
+	for _, changes in ipairs(caches) do
+		if cache_is_applicable(changes, before) then
+			apply_changes(changes)
+			return
 		end
 	end
 
@@ -413,17 +471,16 @@ local function initialize()
 	end
 
 	local changes = calculate_changes(before, after)
-	input_names = {}
+	local input_names = {}
 	for _, change in ipairs(changes) do
-		input_names[#input_names + 1] = change.name:lower()
+		if change.kind == "exact" then
+			input_names[#input_names + 1] = change.name:lower()
+		end
 	end
-	local cache_path = cache_path_for(before, input_names)
+	local cache_path = cache_path_for(before, input_names, vcvars_path, vcvars_args)
 	apply_changes(changes)
 	if not write_cache(cache_path, vcvars_path, vcvars_args, changes) then
 		warn("could not write " .. cache_path)
-	end
-	if not write_inputs(vcvars_path, vcvars_args, input_names) then
-		warn("could not write vcvars input manifest")
 	end
 end
 
