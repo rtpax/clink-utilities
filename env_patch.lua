@@ -1,6 +1,7 @@
 settings.add("rtpax.vcvars", true, "Apply vcvars environment changes on startup")
 settings.add("rtpax.vcvars_path", "", "Path to vcvars64.bat (empty means auto-detect)")
 settings.add("rtpax.vcvars_args", "", "Arguments to pass to vcvars64.bat")
+settings.add("rtpax.vcvars_applied_check", "anchored", "List repeat detection: anchored or contains")
 
 -- vcvars64.bat is relatively slow.  Record exact changes and reusable
 -- prepend/append transformations.  A later shell needs to match only the
@@ -238,18 +239,29 @@ local function read_caches(vcvars_path, vcvars_args)
 	return caches
 end
 
-local function list_transform_is_applied(change, value)
+local function list_transform_is_applied(change, value, check_mode)
 	if not value or value == "" or #value < #change.prefix + #change.suffix then
 		return false
 	end
 	local folded_value = value:lower()
-	if change.prefix ~= "" and
-		folded_value:sub(1, #change.prefix) ~= change.prefix:lower() then
-		return false
-	end
-	if change.suffix ~= "" and
-		folded_value:sub(-#change.suffix) ~= change.suffix:lower() then
-		return false
+	local folded_prefix = change.prefix:lower()
+	local folded_suffix = change.suffix:lower()
+	if check_mode == "contains" then
+		if change.prefix ~= "" and not folded_value:find(folded_prefix, 1, true) then
+			return false
+		end
+		if change.suffix ~= "" and not folded_value:find(folded_suffix, 1, true) then
+			return false
+		end
+	else
+		if change.prefix ~= "" and
+			folded_value:sub(1, #change.prefix) ~= folded_prefix then
+			return false
+		end
+		if change.suffix ~= "" and
+			folded_value:sub(-#change.suffix) ~= folded_suffix then
+			return false
+		end
 	end
 	return #value > #change.prefix + #change.suffix
 end
@@ -269,12 +281,12 @@ local function cache_is_applicable(changes, environment)
 	return true
 end
 
-local function cache_is_already_applied(changes, environment)
+local function vcvars_is_already_applied(changes, environment, check_mode)
 	for _, change in ipairs(changes) do
 		local entry = environment[change.name:lower()]
 		local value = entry and entry.value or nil
 		if change.kind == "list" then
-			if not list_transform_is_applied(change, value) then
+			if not list_transform_is_applied(change, value, check_mode) then
 				return false
 			end
 		elseif value ~= change.after then
@@ -284,11 +296,11 @@ local function cache_is_already_applied(changes, environment)
 	return true
 end
 
-local function apply_changes(changes)
+local function apply_changes(changes, check_mode)
 	for _, change in ipairs(changes) do
 		if change.kind == "list" then
 			local value = clink.get_env(change.name)
-			if not list_transform_is_applied(change, value) then
+			if not list_transform_is_applied(change, value, check_mode) then
 				os.setenv(change.name, change.prefix .. value .. change.suffix)
 			end
 		else
@@ -445,6 +457,11 @@ local function initialize()
 		return
 	end
 	local vcvars_args = settings.get("rtpax.vcvars_args") or ""
+	local applied_check = (settings.get("rtpax.vcvars_applied_check") or "anchored"):lower()
+	if applied_check ~= "anchored" and applied_check ~= "contains" then
+		warn("rtpax.vcvars_applied_check must be 'anchored' or 'contains'; using 'anchored'")
+		applied_check = "anchored"
+	end
 
 	local before = snapshot_environment()
 	if not before then
@@ -453,13 +470,13 @@ local function initialize()
 	end
 	local caches = read_caches(vcvars_path, vcvars_args)
 	for _, changes in ipairs(caches) do
-		if cache_is_already_applied(changes, before) then
+		if vcvars_is_already_applied(changes, before, applied_check) then
 			return
 		end
 	end
 	for _, changes in ipairs(caches) do
 		if cache_is_applicable(changes, before) then
-			apply_changes(changes)
+			apply_changes(changes, applied_check)
 			return
 		end
 	end
@@ -478,7 +495,7 @@ local function initialize()
 		end
 	end
 	local cache_path = cache_path_for(before, input_names, vcvars_path, vcvars_args)
-	apply_changes(changes)
+	apply_changes(changes, applied_check)
 	if not write_cache(cache_path, vcvars_path, vcvars_args, changes) then
 		warn("could not write " .. cache_path)
 	end
