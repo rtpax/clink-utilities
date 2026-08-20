@@ -1,7 +1,7 @@
 settings.add("rtpax.vcvars", true, "Apply vcvars environment changes on startup")
 settings.add("rtpax.vcvars_path", "", "Path to vcvars64.bat (empty means auto-detect)")
 settings.add("rtpax.vcvars_args", "", "Arguments to pass to vcvars64.bat")
-settings.add("rtpax.vcvars_applied_check", "anchored", "List repeat detection: anchored or contains")
+settings.add("rtpax.vcvars_applied_check", "anchored", "List repeat detection: anchored or contains", "Anchored means the list must start and end with the prefix/suffix; contains means the list may contain the prefix/suffix anywhere.")
 
 -- vcvars64.bat is relatively slow.  Record exact changes and reusable
 -- prepend/append transformations.  A later shell needs to match only the
