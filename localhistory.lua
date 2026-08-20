@@ -1,0 +1,200 @@
+settings.add(
+	"rtpax.localhistory",
+	true,
+	"Keep local history",
+	"History for the current session is kept in memory and can be cycled through with the up/down arrows, even if the command is not saved to the history file."
+)
+
+local baseline_stream_name = "rtpax.localhistory.baseline.v2"
+local commands_stream_name = "rtpax.localhistory.commands.v2"
+local baseline = {}
+local commands = {}
+local initialized = false
+local position
+local saved_input
+
+local function read_records(stream)
+	local records = {}
+	while true do
+		local header = stream:read(8)
+		if not header or #header ~= 8 then
+			break
+		end
+
+		local length = tonumber(header, 16)
+		if not length then
+			break
+		end
+
+		local value = stream:read(length)
+		if not value or #value ~= length then
+			break
+		end
+		table.insert(records, value)
+	end
+	return records
+end
+
+local function write_record(stream, value)
+	stream:write(string.format("%08x", #value), value)
+end
+
+local function read_stream(name)
+	local stream = clink.opensessionstream(name, "r")
+	if not stream then
+		return {}
+	end
+
+	local records = read_records(stream)
+	stream:close()
+	return records
+end
+
+local function initialize()
+	if initialized then
+		return
+	end
+	initialized = true
+
+	-- A session stream survives Ctrl-X,Ctrl-R, so excluded commands remain
+	-- available even when Clink reloads the Lua VM.
+	local stream = clink.opensessionstream(baseline_stream_name, "wx")
+	if stream then
+		local count = rl.gethistorycount()
+		local items = count > 0 and rl.gethistoryitems(1, count) or {}
+		for _, item in ipairs(items) do
+			table.insert(baseline, item.line)
+			write_record(stream, item.line)
+		end
+		stream:close()
+	else
+		baseline = read_stream(baseline_stream_name)
+	end
+
+	commands = read_stream(commands_stream_name)
+end
+
+local function reset_navigation()
+	position = nil
+	saved_input = nil
+end
+
+local function remember_command(line)
+	initialize()
+	if line == "" or not line:find("%S") then
+		return
+	end
+	if os.issignaled and os.issignaled() then
+		return
+	end
+
+	table.insert(commands, line)
+	local stream = clink.opensessionstream(commands_stream_name, "a")
+	if stream then
+		write_record(stream, line)
+		stream:close()
+	end
+end
+
+local function history_count()
+	return #baseline + #commands
+end
+
+local function history_item(index)
+	if index <= #baseline then
+		return baseline[index]
+	end
+	return commands[index - #baseline]
+end
+
+local function replace_input(buffer, value)
+	buffer:beginundogroup()
+	buffer:remove(1, buffer:getlength() + 1)
+	buffer:insert(value)
+	buffer:endundogroup()
+end
+
+local function invoke_original(buffer, binding)
+	if not binding or not rl.invokecommand(binding) then
+		buffer:ding()
+	end
+end
+
+local function navigate_up(buffer, original_binding)
+	if not settings.get("rtpax.localhistory") then
+		invoke_original(buffer, original_binding)
+		return
+	end
+
+	initialize()
+	local count = history_count()
+	if count == 0 then
+		invoke_original(buffer, original_binding)
+		return
+	end
+
+	if not position then
+		saved_input = buffer:getbuffer()
+		position = count
+	elseif position > 1 then
+		position = position - 1
+	else
+		buffer:ding()
+		return
+	end
+
+	replace_input(buffer, history_item(position))
+end
+
+local function navigate_down(buffer, original_binding)
+	if not settings.get("rtpax.localhistory") then
+		invoke_original(buffer, original_binding)
+		return
+	end
+
+	initialize()
+	if not position then
+		invoke_original(buffer, original_binding)
+		return
+	end
+
+	if position < history_count() then
+		position = position + 1
+		replace_input(buffer, history_item(position))
+	else
+		replace_input(buffer, saved_input or "")
+		position = nil
+		saved_input = nil
+	end
+end
+
+clink.onbeginedit(reset_navigation)
+clink.onendedit(remember_command)
+
+local up_key = [["\e[A"]]
+local down_key = [["\e[B"]]
+local keymaps = {
+	{ name = "emacs", suffix = "emacs" },
+	{ name = "vi-command", suffix = "vi_command" },
+	{ name = "vi-insert", suffix = "vi_insert" },
+}
+
+rtpax_localhistory = rtpax_localhistory or {}
+
+for _, keymap in ipairs(keymaps) do
+	local original_up = rl.getbinding(up_key, keymap.name)
+	local original_down = rl.getbinding(down_key, keymap.name)
+	local up_name = "up_"..keymap.suffix
+	local down_name = "down_"..keymap.suffix
+
+	rtpax_localhistory[up_name] = function(buffer)
+		navigate_up(buffer, original_up)
+	end
+	rtpax_localhistory[down_name] = function(buffer)
+		navigate_down(buffer, original_down)
+	end
+
+	rl.setbinding(up_key, [["luafunc:rtpax_localhistory.]]..up_name..[["]], keymap.name)
+	rl.setbinding(down_key, [["luafunc:rtpax_localhistory.]]..down_name..[["]], keymap.name)
+end
+
