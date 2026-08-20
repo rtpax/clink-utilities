@@ -18,12 +18,7 @@ local local_app_data = clink.get_env("LOCALAPPDATA")
 local cache_directory = local_app_data and (local_app_data .. "\\clink\\envcache") or nil
 
 local function file_exists(filename)
-	local file = io.open(filename, "rb")
-	if not file then
-		return false
-	end
-	file:close()
-	return true
+	return os.isfile(filename)
 end
 
 local function read_first_line(command)
@@ -44,13 +39,37 @@ local function read_first_line(command)
 	return result
 end
 
-local function find_vcvars64()
+local hex_decode
+
+local function find_vcvars64(vcvars_args, cache_paths)
 	local configured = settings.get("rtpax.vcvars_path")
 	if configured and configured ~= "" then
 		if file_exists(configured) then
 			return configured
 		end
 		return nil, "rtpax.vcvars_path does not exist: " .. configured
+	end
+
+	-- A cache records the auto-detected path which produced it.  Reuse that
+	-- path while it still exists, rather than launching where.exe or vswhere.exe
+	-- on every cache hit.
+	for _, cache_path in ipairs(cache_paths) do
+		local file = io.open(cache_path, "rb")
+		if file then
+			local header = file:read("*l")
+			local encoded_path = file:read("*l")
+			local encoded_args = file:read("*l")
+			file:close()
+			if header then header = header:gsub("\r$", "") end
+			if encoded_path then encoded_path = encoded_path:gsub("\r$", "") end
+			if encoded_args then encoded_args = encoded_args:gsub("\r$", "") end
+			local cached_path = encoded_path and hex_decode(encoded_path)
+			local cached_args = encoded_args and hex_decode(encoded_args)
+			if header == cache_header and cached_args == vcvars_args and
+				cached_path and file_exists(cached_path) then
+				return cached_path
+			end
+		end
 	end
 
 	local from_path = read_first_line("where.exe vcvars64.bat 2>nul")
@@ -84,7 +103,7 @@ local function hex_encode(value)
 	end))
 end
 
-local function hex_decode(value)
+hex_decode = function(value)
 	if #value % 2 ~= 0 or value:find("[^0-9A-Fa-f]") then
 		return nil
 	end
@@ -94,6 +113,21 @@ local function hex_decode(value)
 end
 
 local function snapshot_environment(command)
+	if not command then
+		local environment = {}
+		for _, name in ipairs(os.getenvnames()) do
+			-- CMD's `set` output cannot represent its internal per-drive names
+			-- (such as =C:), so preserve the previous snapshot semantics.
+			if name:sub(1, 1) ~= "=" then
+				local value = os.getenv(name)
+				if value ~= nil then
+					environment[name:lower()] = { name = name, value = value }
+				end
+			end
+		end
+		return environment
+	end
+
 	local pipe = io.popen(command or "set")
 	if not pipe then
 		return nil
@@ -222,21 +256,57 @@ local function read_cache(cache_path, vcvars_path, vcvars_args)
 	return changes
 end
 
-local function read_caches(vcvars_path, vcvars_args)
-	local caches = {}
-	local pipe = io.popen('dir /b /a-d "' .. cache_directory .. '\\*.env.cache" 2>nul')
-	if not pipe then
-		return caches
+local function find_cache_paths()
+	local paths = {}
+	local finder = os.findfiles(cache_directory .. "\\*.env.cache", false, {
+		files = true,
+		dirs = false,
+		hidden = true,
+		system = false,
+		dirsuffix = false,
+	})
+	if not finder then
+		return paths
 	end
-	for filename in pipe:lines() do
-		local path = cache_directory .. "\\" .. filename:gsub("\r$", "")
-		local changes = read_cache(path, vcvars_path, vcvars_args)
+	while true do
+		local filename = finder:next()
+		if not filename then
+			break
+		end
+		paths[#paths + 1] = cache_directory .. "\\" .. filename
+	end
+	finder:close()
+	table.sort(paths)
+	return paths
+end
+
+local function read_caches(vcvars_path, vcvars_args, cache_paths)
+	local caches = {}
+	for _, cache_path in ipairs(cache_paths) do
+		local changes = read_cache(cache_path, vcvars_path, vcvars_args)
 		if changes then
 			caches[#caches + 1] = changes
 		end
 	end
-	pipe:close()
 	return caches
+end
+
+local function snapshot_cache_environment(caches)
+	local environment = {}
+	local seen = {}
+	for _, changes in ipairs(caches) do
+		for _, change in ipairs(changes) do
+			local key = change.name:lower()
+			if not seen[key] then
+				seen[key] = true
+				local value = os.getenv(change.name)
+				if value ~= nil then
+					environment[key] = { name = change.name, value = value }
+				end
+			end
+		end
+	end
+	return environment
 end
 
 local function list_transform_is_applied(change, value, check_mode)
@@ -451,34 +521,39 @@ local function initialize()
 	end
 	os.mkdir(cache_directory)
 
-	local vcvars_path, find_error = find_vcvars64()
+	local vcvars_args = settings.get("rtpax.vcvars_args") or ""
+	local cache_paths = find_cache_paths()
+	local vcvars_path, find_error = find_vcvars64(vcvars_args, cache_paths)
 	if not vcvars_path then
 		warn(find_error)
 		return
 	end
-	local vcvars_args = settings.get("rtpax.vcvars_args") or ""
 	local applied_check = (settings.get("rtpax.vcvars_applied_check") or "anchored"):lower()
 	if applied_check ~= "anchored" and applied_check ~= "contains" then
 		warn("rtpax.vcvars_applied_check must be 'anchored' or 'contains'; using 'anchored'")
 		applied_check = "anchored"
 	end
 
+	local caches = read_caches(vcvars_path, vcvars_args, cache_paths)
+	local cached_environment = snapshot_cache_environment(caches)
+	for _, changes in ipairs(caches) do
+		if vcvars_is_already_applied(changes, cached_environment, applied_check) then
+			return
+		end
+	end
+	for _, changes in ipairs(caches) do
+		if cache_is_applicable(changes, cached_environment) then
+			apply_changes(changes, applied_check)
+			return
+		end
+	end
+
+	-- A full snapshot is needed only to calculate a new cache entry.  Cache-hit
+	-- startup reads just the variables referenced by the existing entries.
 	local before = snapshot_environment()
 	if not before then
 		warn("could not read the environment")
 		return
-	end
-	local caches = read_caches(vcvars_path, vcvars_args)
-	for _, changes in ipairs(caches) do
-		if vcvars_is_already_applied(changes, before, applied_check) then
-			return
-		end
-	end
-	for _, changes in ipairs(caches) do
-		if cache_is_applicable(changes, before) then
-			apply_changes(changes, applied_check)
-			return
-		end
 	end
 
 	local after, capture_error = capture_vcvars_environment(vcvars_path, vcvars_args)
