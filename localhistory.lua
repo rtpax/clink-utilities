@@ -39,6 +39,29 @@ local function write_record(stream, value)
 	stream:write(string.format("%08x", #value), value)
 end
 
+local function write_stream(name, records)
+	local stream = clink.opensessionstream(name, "w")
+	if not stream then
+		return
+	end
+
+	for _, value in ipairs(records) do
+		write_record(stream, value)
+	end
+	stream:close()
+end
+
+local function remove_command(records, line)
+	local removed = false
+	for index = #records, 1, -1 do
+		if records[index] == line then
+			table.remove(records, index)
+			removed = true
+		end
+	end
+	return removed
+end
+
 local function read_stream(name)
 	local stream = clink.opensessionstream(name, "r")
 	if not stream then
@@ -88,11 +111,19 @@ local function remember_command(line)
 		return
 	end
 
+	if remove_command(baseline, line) then
+		write_stream(baseline_stream_name, baseline)
+	end
+	local replaced = remove_command(commands, line)
 	table.insert(commands, line)
-	local stream = clink.opensessionstream(commands_stream_name, "a")
-	if stream then
-		write_record(stream, line)
-		stream:close()
+	if replaced then
+		write_stream(commands_stream_name, commands)
+	else
+		local stream = clink.opensessionstream(commands_stream_name, "a")
+		if stream then
+			write_record(stream, line)
+			stream:close()
+		end
 	end
 end
 
