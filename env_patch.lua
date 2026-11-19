@@ -169,7 +169,7 @@ local function read_cache(cache_path, command)
 		end
 	end
 	file:close()
-	if #changes == 0 or names[applied_marker:lower()] then
+	if names[applied_marker:lower()] then
 		return nil
 	end
 	return changes
@@ -520,10 +520,6 @@ local function initialize()
 	end
 
 	local changes = calculate_changes(before, after)
-	if #changes == 0 then
-		warn("environment patch command made no environment changes; not caching an empty patch")
-		return
-	end
 	local input_names = {}
 	for _, change in ipairs(changes) do
 		if change.kind == "exact" then
