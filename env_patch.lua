@@ -7,6 +7,7 @@ settings.add("rtpax.env_patch_applied_check", { "anchored", "contains", "disable
 
 local cache_header = "RTPAX_ENV_PATCH_CACHE_V5"
 local success_marker = "__RTPAX_ENV_PATCH_SUCCEEDED_7F0C4D92__"
+local applied_marker = "RTPAX_ENV_PATCH_APPLIED"
 
 local function warn(message)
 	io.stderr:write("env_patch.lua: " .. message .. "\n")
@@ -168,6 +169,9 @@ local function read_cache(cache_path, command)
 		end
 	end
 	file:close()
+	if #changes == 0 or names[applied_marker:lower()] then
+		return nil
+	end
 	return changes
 end
 
@@ -284,7 +288,22 @@ local function patch_is_already_applied(changes, environment, check_mode)
 	return true
 end
 
+local function mark_environment_patched()
+	local marker = clink.get_env(applied_marker)
+	if marker and marker ~= "" then
+		return true
+	end
+	if not os.setenv(applied_marker, "1") then
+		warn("could not set " .. applied_marker .. "; cannot safely track the patched environment")
+		return false
+	end
+	return true
+end
+
 local function apply_changes(changes, check_mode)
+	if not mark_environment_patched() then
+		return false
+	end
 	for _, change in ipairs(changes) do
 		if change.kind == "list" then
 			local value = clink.get_env(change.name)
@@ -295,6 +314,7 @@ local function apply_changes(changes, check_mode)
 			os.setenv(change.name, change.after)
 		end
 	end
+	return true
 end
 
 local function unique_suffix()
@@ -339,6 +359,7 @@ local function calculate_changes(before, after)
 	local names = {}
 	for name in pairs(before) do names[name] = true end
 	for name in pairs(after) do names[name] = true end
+	names[applied_marker:lower()] = nil
 
 	local changes = {}
 	-- Open issue: semicolons and case-insensitive matching do not imply that
@@ -464,6 +485,7 @@ local function initialize()
 	local cached_environment = snapshot_cache_environment(caches)
 	for _, changes in ipairs(caches) do
 		if patch_is_already_applied(changes, cached_environment, applied_check) then
+			mark_environment_patched()
 			return
 		end
 	end
@@ -472,6 +494,15 @@ local function initialize()
 			apply_changes(changes, applied_check)
 			return
 		end
+	end
+
+	-- The inherited marker survives cache deletion and command changes.  A
+	-- capture here could omit changes that are already present in the parent.
+	local marker = clink.get_env(applied_marker)
+	if marker and marker ~= "" then
+		warn("refusing to capture an environment patch in an already-patched environment; " ..
+			"start a fresh shell that has not inherited a patch")
+		return
 	end
 
 	-- A full snapshot is needed only to calculate a new cache entry.  Cache-hit
@@ -489,6 +520,10 @@ local function initialize()
 	end
 
 	local changes = calculate_changes(before, after)
+	if #changes == 0 then
+		warn("environment patch command made no environment changes; not caching an empty patch")
+		return
+	end
 	local input_names = {}
 	for _, change in ipairs(changes) do
 		if change.kind == "exact" then
@@ -496,7 +531,9 @@ local function initialize()
 		end
 	end
 	local cache_path = cache_path_for(before, input_names, command)
-	apply_changes(changes, applied_check)
+	if not apply_changes(changes, applied_check) then
+		return
+	end
 	if not write_cache(cache_path, command, changes) then
 		warn("could not write " .. cache_path)
 	end
