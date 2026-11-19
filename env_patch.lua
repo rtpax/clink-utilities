@@ -1,14 +1,12 @@
-settings.add("rtpax.vcvars", true, "Apply vcvars environment changes on startup")
-settings.add("rtpax.vcvars_path", "", "Path to vcvars64.bat (empty means auto-detect)")
-settings.add("rtpax.vcvars_args", "", "Arguments to pass to vcvars64.bat")
-settings.add("rtpax.vcvars_applied_check", "anchored", "List repeat detection: anchored or contains", "Anchored means the list must start and end with the prefix/suffix; contains means the list may contain the prefix/suffix anywhere.")
+settings.add("rtpax.env_patch_command", "", "CMD command to capture as an environment patch", "Empty disables environment patching. The trusted command is called on a cache miss; later sessions replay its environment changes.")
+settings.add("rtpax.env_patch_applied_check", { "anchored", "contains", "disabled" }, "Environment patch repeat detection", "Anchored checks list prefixes/suffixes at their ends; contains checks anywhere; disabled always applies an applicable patch, even if inherited.")
 
--- vcvars64.bat is relatively slow.  Record exact changes and reusable
+-- Setup commands can be slow.  Record exact changes and reusable
 -- prepend/append transformations.  A later shell needs to match only the
 -- exact inputs; list transformations preserve its current value.
 
-local cache_header = "RTPAX_VCVARS_CACHE_V4"
-local success_marker = "__RTPAX_VCVARS_SUCCEEDED_7F0C4D92__"
+local cache_header = "RTPAX_ENV_PATCH_CACHE_V5"
+local success_marker = "__RTPAX_ENV_PATCH_SUCCEEDED_7F0C4D92__"
 
 local function warn(message)
 	io.stderr:write("env_patch.lua: " .. message .. "\n")
@@ -17,93 +15,13 @@ end
 local local_app_data = clink.get_env("LOCALAPPDATA")
 local cache_directory = local_app_data and (local_app_data .. "\\clink\\envcache") or nil
 
-local function file_exists(filename)
-	return os.isfile(filename)
-end
-
-local function read_first_line(command)
-	local pipe = io.popen(command)
-	if not pipe then
-		return nil
-	end
-
-	local result
-	for line in pipe:lines() do
-		line = line:gsub("\r$", "")
-		if line ~= "" then
-			result = line
-			break
-		end
-	end
-	pipe:close()
-	return result
-end
-
-local hex_decode
-
-local function find_vcvars64(vcvars_args, cache_paths)
-	local configured = settings.get("rtpax.vcvars_path")
-	if configured and configured ~= "" then
-		if file_exists(configured) then
-			return configured
-		end
-		return nil, "rtpax.vcvars_path does not exist: " .. configured
-	end
-
-	-- A cache records the auto-detected path which produced it.  Reuse that
-	-- path while it still exists, rather than launching where.exe or vswhere.exe
-	-- on every cache hit.
-	for _, cache_path in ipairs(cache_paths) do
-		local file = io.open(cache_path, "rb")
-		if file then
-			local header = file:read("*l")
-			local encoded_path = file:read("*l")
-			local encoded_args = file:read("*l")
-			file:close()
-			if header then header = header:gsub("\r$", "") end
-			if encoded_path then encoded_path = encoded_path:gsub("\r$", "") end
-			if encoded_args then encoded_args = encoded_args:gsub("\r$", "") end
-			local cached_path = encoded_path and hex_decode(encoded_path)
-			local cached_args = encoded_args and hex_decode(encoded_args)
-			if header == cache_header and cached_args == vcvars_args and
-				cached_path and file_exists(cached_path) then
-				return cached_path
-			end
-		end
-	end
-
-	local from_path = read_first_line("where.exe vcvars64.bat 2>nul")
-	if from_path and file_exists(from_path) then
-		return from_path
-	end
-
-	local program_files_x86 = clink.get_env("ProgramFiles(x86)")
-	if program_files_x86 then
-		local vswhere = program_files_x86 .. "\\Microsoft Visual Studio\\Installer\\vswhere.exe"
-		if file_exists(vswhere) then
-			local command = '"' .. vswhere .. '" -latest -products * ' ..
-				'-requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 ' ..
-				'-property installationPath 2>nul'
-			local install_path = read_first_line(command)
-			if install_path then
-				local candidate = install_path .. "\\VC\\Auxiliary\\Build\\vcvars64.bat"
-				if file_exists(candidate) then
-					return candidate
-				end
-			end
-		end
-	end
-
-	return nil, "could not find vcvars64.bat; set rtpax.vcvars_path explicitly"
-end
-
 local function hex_encode(value)
 	return (value:gsub(".", function(character)
 		return string.format("%02X", string.byte(character))
 	end))
 end
 
-hex_decode = function(value)
+local function hex_decode(value)
 	if #value % 2 ~= 0 or value:find("[^0-9A-Fa-f]") then
 		return nil
 	end
@@ -128,27 +46,27 @@ local function snapshot_environment(command)
 		return environment
 	end
 
-	local pipe = io.popen(command or "set")
+	local pipe = io.popen(command)
 	if not pipe then
 		return nil
 	end
 
 	local environment = {}
-	local succeeded = command == nil
+	local succeeded = false
 	for line in pipe:lines() do
 		line = line:gsub("\r$", "")
 		if line == success_marker then
 			succeeded = true
-		else
+		elseif succeeded then
 			local name, value = line:match("^([^=]+)=(.*)$")
 			if name then
 				environment[name:lower()] = { name = name, value = value }
 			end
 		end
 	end
-	pipe:close()
+	local ok = pipe:close()
 
-	if not succeeded then
+	if not succeeded or not ok then
 		return nil
 	end
 	return environment
@@ -180,13 +98,13 @@ local function environment_checksum(environment, input_names)
 	return checksum_parts(parts)
 end
 
-local function cache_path_for(environment, input_names, vcvars_path, vcvars_args)
-	local source_checksum = checksum_parts({ vcvars_path:lower(), vcvars_args })
+local function cache_path_for(environment, input_names, command)
+	local source_checksum = checksum_parts({ command })
 	return cache_directory .. "\\" .. source_checksum .. "." ..
 		environment_checksum(environment, input_names) .. ".env.cache"
 end
 
-local function read_cache(cache_path, vcvars_path, vcvars_args)
+local function read_cache(cache_path, command)
 	local file = io.open(cache_path, "rb")
 	if not file then
 		return nil
@@ -198,12 +116,9 @@ local function read_cache(cache_path, vcvars_path, vcvars_args)
 		return nil
 	end
 
-	local encoded_path = file:read("*l")
-	local encoded_args = file:read("*l")
-	if encoded_path then encoded_path = encoded_path:gsub("\r$", "") end
-	if encoded_args then encoded_args = encoded_args:gsub("\r$", "") end
-	if not encoded_path or not encoded_args or
-		hex_decode(encoded_path) ~= vcvars_path or hex_decode(encoded_args) ~= vcvars_args then
+	local encoded_command = file:read("*l")
+	if encoded_command then encoded_command = encoded_command:gsub("\r$", "") end
+	if not encoded_command or hex_decode(encoded_command) ~= command then
 		file:close()
 		return nil
 	end
@@ -280,10 +195,10 @@ local function find_cache_paths()
 	return paths
 end
 
-local function read_caches(vcvars_path, vcvars_args, cache_paths)
+local function read_caches(command, cache_paths)
 	local caches = {}
 	for _, cache_path in ipairs(cache_paths) do
-		local changes = read_cache(cache_path, vcvars_path, vcvars_args)
+		local changes = read_cache(cache_path, command)
 		if changes then
 			caches[#caches + 1] = changes
 		end
@@ -351,7 +266,10 @@ local function cache_is_applicable(changes, environment)
 	return true
 end
 
-local function vcvars_is_already_applied(changes, environment, check_mode)
+local function patch_is_already_applied(changes, environment, check_mode)
+	if check_mode == "disabled" then
+		return false
+	end
 	for _, change in ipairs(changes) do
 		local entry = environment[change.name:lower()]
 		local value = entry and entry.value or nil
@@ -370,7 +288,7 @@ local function apply_changes(changes, check_mode)
 	for _, change in ipairs(changes) do
 		if change.kind == "list" then
 			local value = clink.get_env(change.name)
-			if not list_transform_is_applied(change, value, check_mode) then
+			if check_mode == "disabled" or not list_transform_is_applied(change, value, check_mode) then
 				os.setenv(change.name, change.prefix .. value .. change.suffix)
 			end
 		else
@@ -383,28 +301,36 @@ local function unique_suffix()
 	return tostring({}):gsub("[^%w]", "")
 end
 
-local function capture_vcvars_environment(vcvars_path, vcvars_args)
-	local runner = cache_directory .. "\\vcvars64.run." .. unique_suffix() .. ".cmd"
+local function capture_command_environment(command)
+	local runner = cache_directory .. "\\env_patch.run." .. unique_suffix() .. ".cmd"
+	local errors = runner .. ".stderr"
 	local file = io.open(runner, "wb")
 	if not file then
-		return nil, "could not create temporary vcvars runner"
+		return nil, "could not create temporary environment patch runner"
 	end
 
 	file:write("@echo off\r\n")
-	file:write('call "' .. vcvars_path:gsub('"', '""') .. '"')
-	if vcvars_args ~= "" then
-		file:write(" " .. vcvars_args)
-	end
-	file:write(" >nul 2>&1\r\n")
+	-- Redirect the whole subroutine, not just the last part of a compound command.
+	file:write('call :env_patch_command >nul 2>"' .. errors .. '"\r\n')
 	file:write("if errorlevel 1 exit /b 1\r\n")
+	file:write("if not errorlevel 0 exit /b 1\r\n")
 	file:write("echo " .. success_marker .. "\r\n")
 	file:write("set\r\n")
+	file:write("exit /b 0\r\n")
+	file:write(":env_patch_command\r\n")
+	file:write("call " .. command .. "\r\n")
+	file:write("exit /b\r\n")
 	file:close()
 
 	local environment = snapshot_environment('cmd.exe /d /q /c call "' .. runner .. '" 2>nul')
+	local diagnostics = io.open(errors, "rb")
+	local details = diagnostics and diagnostics:read("*a") or ""
+	if diagnostics then diagnostics:close() end
 	os.remove(runner)
+	os.remove(errors)
 	if not environment then
-		return nil, "vcvars64.bat failed"
+		return nil, "environment patch command failed: " .. command ..
+			(details ~= "" and ("\n" .. details:gsub("%s+$", "")) or "")
 	end
 	return environment
 end
@@ -415,6 +341,8 @@ local function calculate_changes(before, after)
 	for name in pairs(after) do names[name] = true end
 
 	local changes = {}
+	-- Open issue: semicolons and case-insensitive matching do not imply that
+	-- an arbitrary variable is a path list.  Repeat detection does not fix this.
 	local function find_list_transform(old_value, new_value)
 		if not old_value or old_value == "" or not new_value then
 			return nil
@@ -473,7 +401,7 @@ local function calculate_changes(before, after)
 	return changes
 end
 
-local function write_cache(cache_path, vcvars_path, vcvars_args, changes)
+local function write_cache(cache_path, command, changes)
 	local temporary = cache_path .. ".tmp." .. unique_suffix()
 	local file = io.open(temporary, "wb")
 	if not file then
@@ -481,8 +409,7 @@ local function write_cache(cache_path, vcvars_path, vcvars_args, changes)
 	end
 
 	file:write(cache_header, "\r\n")
-	file:write(hex_encode(vcvars_path), "\r\n")
-	file:write(hex_encode(vcvars_args), "\r\n")
+	file:write(hex_encode(command), "\r\n")
 	for _, change in ipairs(changes) do
 		if change.kind == "list" then
 			file:write(
@@ -511,33 +438,32 @@ local function write_cache(cache_path, vcvars_path, vcvars_args, changes)
 end
 
 local function initialize()
-	if not settings.get("rtpax.vcvars") or _G.rtpax_vcvars_applied then
+	local command = settings.get("rtpax.env_patch_command") or ""
+	if not command:find("%S") or _G.rtpax_env_patch_applied then
 		return
 	end
-	_G.rtpax_vcvars_applied = true
+	_G.rtpax_env_patch_applied = true
+	if command:find("[\r\n%z]") then
+		warn("rtpax.env_patch_command must be a single CMD command line")
+		return
+	end
 	if not cache_directory then
 		warn("LOCALAPPDATA is not set")
 		return
 	end
 	os.mkdir(cache_directory)
 
-	local vcvars_args = settings.get("rtpax.vcvars_args") or ""
 	local cache_paths = find_cache_paths()
-	local vcvars_path, find_error = find_vcvars64(vcvars_args, cache_paths)
-	if not vcvars_path then
-		warn(find_error)
-		return
-	end
-	local applied_check = (settings.get("rtpax.vcvars_applied_check") or "anchored"):lower()
-	if applied_check ~= "anchored" and applied_check ~= "contains" then
-		warn("rtpax.vcvars_applied_check must be 'anchored' or 'contains'; using 'anchored'")
+	local applied_check = (settings.get("rtpax.env_patch_applied_check") or "anchored"):lower()
+	if applied_check ~= "anchored" and applied_check ~= "contains" and applied_check ~= "disabled" then
+		warn("rtpax.env_patch_applied_check must be 'anchored', 'contains', or 'disabled'; using 'anchored'")
 		applied_check = "anchored"
 	end
 
-	local caches = read_caches(vcvars_path, vcvars_args, cache_paths)
+	local caches = read_caches(command, cache_paths)
 	local cached_environment = snapshot_cache_environment(caches)
 	for _, changes in ipairs(caches) do
-		if vcvars_is_already_applied(changes, cached_environment, applied_check) then
+		if patch_is_already_applied(changes, cached_environment, applied_check) then
 			return
 		end
 	end
@@ -556,7 +482,7 @@ local function initialize()
 		return
 	end
 
-	local after, capture_error = capture_vcvars_environment(vcvars_path, vcvars_args)
+	local after, capture_error = capture_command_environment(command)
 	if not after then
 		warn(capture_error or "could not read the environment")
 		return
@@ -569,16 +495,76 @@ local function initialize()
 			input_names[#input_names + 1] = change.name:lower()
 		end
 	end
-	local cache_path = cache_path_for(before, input_names, vcvars_path, vcvars_args)
+	local cache_path = cache_path_for(before, input_names, command)
 	apply_changes(changes, applied_check)
-	if not write_cache(cache_path, vcvars_path, vcvars_args, changes) then
+	if not write_cache(cache_path, command, changes) then
 		warn("could not write " .. cache_path)
 	end
 end
+
+local function clear_cache(all)
+	if not cache_directory then
+		warn("LOCALAPPDATA is not set")
+		return
+	end
+	local command = settings.get("rtpax.env_patch_command") or ""
+	if not all and not command:find("%S") then
+		warn("rtpax.env_patch_command is empty; use env_patch clear-cache --all")
+		return
+	end
+
+	local removed, failed = 0, 0
+	for _, cache_path in ipairs(find_cache_paths()) do
+		local matches = all
+		if not all then
+			local file, message = io.open(cache_path, "rb")
+			if file then
+				local header = file:read("*l")
+				local encoded_command = file:read("*l")
+				file:close()
+				matches = header and header:gsub("\r$", "") == cache_header and
+					encoded_command and hex_decode(encoded_command:gsub("\r$", "")) == command
+			else
+				warn("could not read " .. cache_path .. ": " .. tostring(message))
+				failed = failed + 1
+			end
+		end
+		if matches then
+			local ok, message = os.remove(cache_path)
+			if ok then
+				removed = removed + 1
+			else
+				warn("could not remove " .. cache_path .. ": " .. tostring(message))
+				failed = failed + 1
+			end
+		end
+	end
+	local summary = "cleared " .. removed .. " cache file(s)"
+	if failed > 0 then
+		warn(summary .. "; " .. failed .. " file(s) could not be processed")
+	else
+		clink.print("env_patch: " .. summary)
+	end
+end
+
+clink.onfilterinput(function(line)
+	local name, arguments = line:match("^%s*(%S+)%s*(.-)%s*$")
+	if not name or name:lower() ~= "env_patch" then
+		return
+	end
+	if arguments == "clear-cache" then
+		clear_cache(false)
+	elseif arguments:match("^clear%-cache%s+%-%-all$") then
+		clear_cache(true)
+	else
+		warn("usage: env_patch clear-cache [--all] (standalone interactive command)")
+	end
+	return "", false
+end)
+
+clink.argmatcher("env_patch"):addarg({ "clear-cache" }):addflags("--all"):nofiles()
 
 -- Clink loads every Lua script in a temporary process whenever `clink set` is
 -- run so custom settings can be discovered.  Only perform startup work in an
 -- actual interactive Clink session.
 clink.onbeginedit(initialize)
-
--- initialize()
