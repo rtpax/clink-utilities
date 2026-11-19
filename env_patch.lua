@@ -1,5 +1,5 @@
 settings.add("rtpax.env_patch_command", "", "CMD command to capture as an environment patch", "Empty disables environment patching. The trusted command is called on a cache miss; later sessions replay its environment changes.")
-settings.add("rtpax.env_patch_applied_check", { "anchored", "contains", "disabled" }, "Environment patch repeat detection", "Anchored checks list prefixes/suffixes at their ends; contains checks anywhere; disabled always applies an applicable patch, even if inherited.")
+settings.add("rtpax.env_patch_applied_check", { "anchored", "contains", "disabled", "marker" }, "Environment patch repeat detection", "Anchored checks list prefixes/suffixes at their ends; contains checks anywhere; disabled always applies an applicable patch, even if inherited; marker skips setup when RTPAX_ENV_PATCH_APPLIED is nonempty.")
 
 -- Setup commands can be slow.  Record exact changes and reusable
 -- prepend/append transformations.  A later shell needs to match only the
@@ -271,7 +271,7 @@ local function cache_is_applicable(changes, environment)
 end
 
 local function patch_is_already_applied(changes, environment, check_mode)
-	if check_mode == "disabled" then
+	if check_mode == "disabled" or check_mode == "marker" then
 		return false
 	end
 	for _, change in ipairs(changes) do
@@ -307,7 +307,8 @@ local function apply_changes(changes, check_mode)
 	for _, change in ipairs(changes) do
 		if change.kind == "list" then
 			local value = clink.get_env(change.name)
-			if check_mode == "disabled" or not list_transform_is_applied(change, value, check_mode) then
+			if check_mode == "disabled" or check_mode == "marker" or
+				not list_transform_is_applied(change, value, check_mode) then
 				os.setenv(change.name, change.prefix .. value .. change.suffix)
 			end
 		else
@@ -468,6 +469,16 @@ local function initialize()
 		warn("rtpax.env_patch_command must be a single CMD command line")
 		return
 	end
+	local applied_check = (settings.get("rtpax.env_patch_applied_check") or "anchored"):lower()
+	if applied_check ~= "anchored" and applied_check ~= "contains" and
+		applied_check ~= "disabled" and applied_check ~= "marker" then
+		warn("rtpax.env_patch_applied_check must be 'anchored', 'contains', 'disabled', or 'marker'; using 'anchored'")
+		applied_check = "anchored"
+	end
+	local marker = clink.get_env(applied_marker)
+	if applied_check == "marker" and marker and marker ~= "" then
+		return
+	end
 	if not cache_directory then
 		warn("LOCALAPPDATA is not set")
 		return
@@ -475,12 +486,6 @@ local function initialize()
 	os.mkdir(cache_directory)
 
 	local cache_paths = find_cache_paths()
-	local applied_check = (settings.get("rtpax.env_patch_applied_check") or "anchored"):lower()
-	if applied_check ~= "anchored" and applied_check ~= "contains" and applied_check ~= "disabled" then
-		warn("rtpax.env_patch_applied_check must be 'anchored', 'contains', or 'disabled'; using 'anchored'")
-		applied_check = "anchored"
-	end
-
 	local caches = read_caches(command, cache_paths)
 	local cached_environment = snapshot_cache_environment(caches)
 	for _, changes in ipairs(caches) do
@@ -498,7 +503,6 @@ local function initialize()
 
 	-- The inherited marker survives cache deletion and command changes.  A
 	-- capture here could omit changes that are already present in the parent.
-	local marker = clink.get_env(applied_marker)
 	if marker and marker ~= "" then
 		warn("refusing to capture an environment patch in an already-patched environment; " ..
 			"start a fresh shell that has not inherited a patch")
