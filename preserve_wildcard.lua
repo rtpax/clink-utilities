@@ -1,4 +1,7 @@
-settings.add("rtpax.preserve_wildcard", true, "Preserve unresolved wildcard constraints in partial completions")
+settings.add("rtpax.preserve_wildcard", true, "Preserve unresolved wildcard constraints in partial completions",
+	"Applies automatically only when Tab is bound to standard Readline complete (including the globstar wrapper).\n"
+	.. "Custom Tab bindings are not replaced. To bind explicitly in .inputrc, use:\n"
+	.. [["\C-i": "luafunc:rtpax_preserve_wildcard.complete"]])
 
 local active
 local previous

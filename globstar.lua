@@ -1,5 +1,9 @@
 settings.add("rtpax.globstar", true, "Complete ** across directory levels",
-	"A whole ** path component matches zero or more directories, subject to rtpax.globstar_depth.")
+	"A whole ** path component matches zero or more directories, subject to rtpax.globstar_depth.\n"
+	.. "Applies automatically only when Tab is bound to standard Readline complete.\n"
+	.. "Custom Tab bindings are not replaced. To bind explicitly in .inputrc, use:\n"
+	.. [["\C-i": "luafunc:rtpax_globstar.complete"]]
+	.. "\nUse luafunc:rtpax_preserve_wildcard.complete instead when both scripts are installed.")
 settings.add("rtpax.globstar_depth", 32, "Maximum globstar directory depth",
 	"Maximum directory levels below the literal search root. Junctions count toward this limit. Zero searches only the root.")
 
