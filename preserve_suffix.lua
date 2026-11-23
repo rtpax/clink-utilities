@@ -139,6 +139,10 @@ end
 rtpax_preserve_suffix = rtpax_preserve_suffix or {}
 
 function rtpax_preserve_suffix.complete(buffer, line_state)
+	if rtpax_globstar and rtpax_globstar.try_complete(buffer, line_state) then
+		previous = nil
+		return
+	end
 	local context = get_context(buffer, line_state)
 	local _, last_lua = rl.getlastcommand()
 	if context and previous and previous.line == context.line
@@ -162,7 +166,8 @@ clink.onbeginedit(function() previous = nil end)
 local binding = [["luafunc:rtpax_preserve_suffix.complete"]]
 rl.describemacro(binding, "Complete, preserving the wildcard suffix when only a common prefix is inserted")
 for _, keymap in ipairs({ "emacs", "vi-insert", "vi-command" }) do
-	if rl.getbinding([["\C-i"]], keymap) == "complete" then
+	local current = rl.getbinding([["\C-i"]], keymap)
+	if current == "complete" or current == [["luafunc:rtpax_globstar.complete"]] then
 		rl.setbinding([["\C-i"]], binding, keymap)
 	end
 end
