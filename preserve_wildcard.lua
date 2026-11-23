@@ -1,8 +1,13 @@
 settings.add("rtpax.preserve_wildcard", true, "Preserve unresolved wildcard constraints in partial completions",
 	"Applies automatically only when Tab is bound to standard Readline complete (including the globstar wrapper).\n"
 	.. "Requires match.wild; when it is false, this function performs ordinary completion only.\n"
+	.. "Common suffixes are expanded by default; disable rtpax.preserve_wildcard_suffix for prefix-only behavior.\n"
 	.. "Custom Tab bindings are not replaced. To bind explicitly in .inputrc, use:\n"
 	.. [["\C-i": "luafunc:rtpax_preserve_wildcard.complete"]])
+settings.add("rtpax.preserve_wildcard_suffix", true, "Expand common suffixes in wildcard completions",
+	"Expand shared trailing text as well as common prefixes, while retaining unresolved wildcard constraints.\n"
+	.. "For example, Ford*ser can become Ford*Parser. Disable for prefix-only preservation.\n"
+	.. "Requires rtpax.preserve_wildcard and match.wild.")
 
 local active
 local previous
@@ -67,9 +72,13 @@ local function closure(tokens, states, boundary)
 	return states
 end
 
-local function advance(tokens, chars)
-	local states = closure(tokens, { true }, true)
-	for _, character in ipairs(chars) do
+local function equal(left, right)
+	return string.matchlen(clink.lower(left), clink.lower(right)) == -1
+end
+
+local function advance(tokens, chars, backward)
+	local states = closure(tokens, { true }, not backward or #chars == 0 or chars[1] == "\\")
+	for position, character in ipairs(chars) do
 		local next_states = {}
 		for index in pairs(states) do
 			local token = tokens[index]
@@ -78,14 +87,66 @@ local function advance(tokens, chars)
 					or (token.kind == "*" and character ~= "\\") then
 					next_states[index] = true
 				elseif (token.kind == "?" and character ~= "\\")
-					or string.matchlen(clink.lower(token.text), clink.lower(character)) == -1 then
+					or equal(token.text, character) then
 					next_states[index + 1] = true
 				end
 			end
 		end
-		states = closure(tokens, next_states, character == "\\")
+		local boundary = character == "\\"
+		if backward then boundary = position == #chars or chars[position + 1] == "\\" end
+		states = closure(tokens, next_states, boundary)
 	end
 	return states
+end
+
+local function reversed(chars)
+	local result = {}
+	for index = #chars, 1, -1 do result[#result + 1] = chars[index] end
+	return result
+end
+
+local function admits(tokens, names)
+	for _, name in ipairs(names) do
+		if not advance(tokens, name)[#tokens + 1] then return false end
+	end
+	return true
+end
+
+local function expand_suffix(pattern, names, recursive)
+	local suffix = reversed(names[1])
+	for index = 2, #names do
+		local name, length = names[index], 0
+		while length < math.min(#suffix, #name) and equal(suffix[length + 1], name[#name - length]) do
+			length = length + 1
+		end
+		while #suffix > length do table.remove(suffix) end
+	end
+	if #suffix == 0 then return pattern end
+	local source = pattern
+	if recursive and (source == "**" or source:sub(-3) == "\\**") then source = source .. "\\*" end
+	local forward, tokens = tokenize(source, recursive), {}
+	for index = #forward, 1, -1 do
+		local token = forward[index]
+		tokens[#tokens + 1] = { kind = token.kind,
+			text = index == #forward and "*" or table.concat(reversed(characters(token.text))) }
+	end
+	while #suffix > 0 do
+		-- Reverse traversal exits a ** directory run before a separator,
+		-- rather than after it. Validate the final forward pattern as usual.
+		local states = advance(tokens, suffix, true)
+		for index = #tokens + 1, 1, -1 do
+			if states[index] then
+				local remainder = {}
+				for rest = index, #tokens do remainder[#remainder + 1] = tokens[rest].text end
+				local proposed = table.concat(reversed(characters(table.concat(suffix) .. table.concat(remainder))))
+				if admits(tokenize(proposed, recursive), names) then
+					return equal(proposed, pattern) and pattern or proposed
+				end
+			end
+		end
+		table.remove(suffix)
+	end
+	return pattern
 end
 
 rtpax_preserve_wildcard = rtpax_preserve_wildcard or {}
@@ -109,14 +170,13 @@ function rtpax_preserve_wildcard.preserve(original, prefix, matches, recursive)
 				local suffix = {}
 				for rest = index, #tokens do suffix[#suffix + 1] = tokens[rest].text end
 				local proposed = table.concat(chars) .. table.concat(suffix)
-				local proposed_tokens, fits = tokenize(proposed, recursive), true
-				for _, name in ipairs(names) do
-					if not advance(proposed_tokens, name)[#proposed_tokens + 1] then
-						fits = false
-						break
+				if admits(tokenize(proposed, recursive), names) then
+					proposed = proposed ~= "" and proposed or "*"
+					if settings.get("rtpax.preserve_wildcard_suffix") then
+						return expand_suffix(proposed, names, recursive)
 					end
+					return proposed
 				end
-				if fits then return proposed ~= "" and proposed or "*" end
 			end
 		end
 		if #chars == 0 then return original end
