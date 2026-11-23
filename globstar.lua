@@ -184,21 +184,33 @@ local function complete_match(buffer, start, raw, match)
 	local quoted = raw:sub(1, 1) == '"' or rl.needquotes(match.match)
 	local path = match.type:match("^dir") and match.match:gsub("\\$", "") or match.match
 	local text = (quoted and '"' or "") .. path
+	local following = buffer:getbuffer():sub(buffer:getcursor())
+	local function restore()
+		buffer:remove(start, #buffer:getbuffer() - #following + 1)
+		buffer:setcursor(start)
+		buffer:insert(raw)
+	end
 	buffer:beginundogroup()
 	replace(buffer, start, text)
-	-- Synchronize selection only after inserting the real, final path. Clink
-	-- then supplies its normal closing quote, directory suffix, and space.
-	local succeeded = invoke("forward-char", 0)
+	-- Keep following arguments outside a newly opened filename quote.
+	if quoted and following ~= "" and following:sub(1, 1) ~= '"' then
+		local cursor = buffer:getcursor()
+		buffer:insert('"')
+		buffer:setcursor(cursor)
+	end
+	-- A zero-distance backward move refreshes selection without accepting
+	-- suggestions; Clink's forward-char accepts them even with count zero.
+	local succeeded = invoke("backward-char", 0)
 	if succeeded then
 		local count = rl.setmatches({ match })
 		if count ~= 1 then
-			replace(buffer, start, raw)
+			restore()
 			buffer:endundogroup()
 			error("globstar.lua: could not install the completed path")
 		end
 		succeeded = invoke("complete")
 	end
-	if not succeeded then replace(buffer, start, raw) end
+	if not succeeded then restore() end
 	buffer:endundogroup()
 	if not succeeded then buffer:ding() end
 end
@@ -289,7 +301,7 @@ function rtpax_globstar.try_complete(buffer, line_state)
 		buffer:endundogroup()
 	end
 	if listing or not changed or rl.isvariabletrue("show-all-if-ambiguous") then
-		if not changed or invoke("forward-char", 0) then
+		if not changed or invoke("backward-char", 0) then
 			show_matches(buffer, start, matches)
 		else
 			buffer:ding()
