@@ -1,0 +1,241 @@
+settings.add("rtpax.preserve_wildcard", true, "Preserve unresolved wildcard constraints in partial completions")
+
+local active
+local previous
+
+local function invoke(command)
+	local result = rl.invokecommand(command)
+	return result ~= nil and result ~= false and result ~= 0
+end
+
+local function capture_matches(matches)
+	if active then
+		active.matches = matches
+	end
+end
+
+local observer = clink.generator(0)
+function observer:generate()
+	-- Register at the end of the filter chain, after generators hide matches.
+	clink.onfiltermatches(function()
+		clink.onfiltermatches(capture_matches)
+	end)
+	return false
+end
+
+local function characters(text)
+	local result = {}
+	for character in text:gmatch("[^\128-\191][\128-\191]*") do
+		result[#result + 1] = character
+	end
+	return result
+end
+
+local function tokenize(pattern, recursive)
+	local chars, tokens, index = characters(pattern), {}, 1
+	while index <= #chars do
+		local character = chars[index]
+		if recursive and character == "*" and chars[index + 1] == "*"
+			and (index == 1 or chars[index - 1] == "\\")
+			and (index + 1 == #chars or chars[index + 2] == "\\") then
+			local directory = chars[index + 2] == "\\"
+			tokens[#tokens + 1] = { kind = directory and "recursive" or "recursive-tail",
+				text = directory and "**\\" or "**" }
+			index = index + (directory and 3 or 2)
+		else
+			tokens[#tokens + 1] = { kind = character, text = character }
+			index = index + 1
+		end
+	end
+	-- Clink implicitly adds a trailing star; it need not appear in the output.
+	tokens[#tokens + 1] = { kind = "*", text = "" }
+	return tokens
+end
+
+local function closure(tokens, states, boundary)
+	for index, token in ipairs(tokens) do
+		if states[index] and (token.kind == "*" or token.kind == "recursive-tail"
+			or (token.kind == "recursive" and boundary)) then
+			states[index + 1] = true
+		end
+	end
+	return states
+end
+
+local function advance(tokens, chars)
+	local states = closure(tokens, { true }, true)
+	for _, character in ipairs(chars) do
+		local next_states = {}
+		for index in pairs(states) do
+			local token = tokens[index]
+			if token then
+				if token.kind == "recursive" or token.kind == "recursive-tail"
+					or (token.kind == "*" and character ~= "\\") then
+					next_states[index] = true
+				elseif (token.kind == "?" and character ~= "\\")
+					or string.matchlen(clink.lower(token.text), clink.lower(character)) == -1 then
+					next_states[index + 1] = true
+				end
+			end
+		end
+		states = closure(tokens, next_states, character == "\\")
+	end
+	return states
+end
+
+rtpax_preserve_wildcard = rtpax_preserve_wildcard or {}
+
+function rtpax_preserve_wildcard.preserve(original, prefix, matches, recursive)
+	original = rl.expandtilde(original):gsub("/", "\\")
+	prefix = prefix:gsub("/", "\\")
+	local tokens, names = tokenize(original, recursive), {}
+	for _, match in ipairs(matches) do
+		names[#names + 1] = characters(match.match:gsub("/", "\\"):gsub("\\$", ""))
+	end
+	local chars = characters(prefix)
+	while true do
+		local states = advance(tokens, chars)
+		-- Consume as much of the original expression as possible, but only
+		-- when the remaining constraints still admit every completion.
+		for index = #tokens + 1, 1, -1 do
+			local token = tokens[index]
+			if states[index] and (not token or token.kind ~= "recursive"
+				or #chars == 0 or chars[#chars] == "\\") then
+				local suffix = {}
+				for rest = index, #tokens do suffix[#suffix + 1] = tokens[rest].text end
+				local proposed = table.concat(chars) .. table.concat(suffix)
+				local proposed_tokens, fits = tokenize(proposed, recursive), true
+				for _, name in ipairs(names) do
+					if not advance(proposed_tokens, name)[#proposed_tokens + 1] then
+						fits = false
+						break
+					end
+				end
+				if fits then return proposed ~= "" and proposed or "*" end
+			end
+		end
+		if #chars == 0 then return original end
+		table.remove(chars)
+	end
+end
+
+local function get_context(buffer, line_state)
+	if not settings.get("rtpax.preserve_wildcard") or not settings.get("match.wild")
+		or buffer:getanchor() then
+		return nil
+	end
+
+	local info = line_state:getwordinfo(line_state:getwordcount())
+	if not info then
+		return nil
+	end
+	local line = buffer:getbuffer()
+	local cursor = buffer:getcursor()
+	local start = info.offset
+	if info.quoted and line:sub(start - 1, start - 1) == '"' then
+		start = start - 1
+	end
+	local raw = line:sub(start, cursor - 1)
+	local word = raw:gsub('"', "")
+	local magic = word:find("[*?]")
+	if not magic or word:sub(magic):match("^%*+$") then
+		return nil
+	end
+	-- Completion from inside a word deliberately ignores text after the cursor.
+	local following = line:sub(cursor, cursor)
+	if following ~= "" and not following:find('[%s"&|<>;()]') then
+		return nil
+	end
+	return {
+		line = line,
+		cursor = cursor,
+		start = start,
+		before = line:sub(1, start - 1),
+		after = line:sub(cursor),
+		word = word,
+		raw = raw,
+	}
+end
+
+local function restore_pattern(buffer, context)
+	local matches = context.matches
+	if not matches or #matches < 2 then
+		return false
+	end
+	local line = buffer:getbuffer()
+	local cursor = buffer:getcursor()
+	if line:sub(1, context.start - 1) ~= context.before
+		or line:sub(cursor) ~= context.after then
+		return false
+	end
+	local raw = line:sub(context.start, cursor - 1)
+	local word = raw:gsub('"', "")
+	local _, quote_count = raw:gsub('"', "")
+	if (word:find("[*?]") and word ~= context.word)
+		or (raw:find("%s$") and quote_count % 2 == 0) then
+		return false
+	end
+	local folded = clink.lower(word)
+	for _, match in ipairs(matches) do
+		if clink.lower(match.match) == folded then
+			return false
+		end
+	end
+
+	if word == context.word then
+		word = matches[1].match
+		for index = 2, #matches do
+			local length = string.matchlen(word, matches[index].match)
+			if length >= 0 then word = word:sub(1, length) end
+		end
+	end
+	local replacement = rtpax_preserve_wildcard.preserve(context.word, word, matches, false)
+	if replacement == raw:gsub('"', "") then
+		previous = { line = buffer:getbuffer(), cursor = buffer:getcursor() }
+		return false
+	end
+	local opening_quote = raw:sub(1, 1) == '"' or context.raw:sub(1, 1) == '"'
+	local closing_quote = opening_quote and ((raw:sub(-1) == '"' and #raw > 1)
+		or (context.raw:sub(-1) == '"' and #context.raw > 1))
+	if opening_quote then replacement = '"' .. replacement end
+	if closing_quote then replacement = replacement .. '"' end
+	buffer:remove(context.start, cursor)
+	buffer:setcursor(context.start)
+	buffer:insert(replacement)
+	previous = { line = buffer:getbuffer(), cursor = buffer:getcursor() }
+	return true
+end
+
+function rtpax_preserve_wildcard.complete(buffer, line_state)
+	if rtpax_globstar and rtpax_globstar.try_complete(buffer, line_state) then
+		previous = { line = buffer:getbuffer(), cursor = buffer:getcursor() }
+		return
+	end
+	local context = get_context(buffer, line_state)
+	local _, last_lua = rl.getlastcommand()
+	if context and previous and previous.line == context.line
+		and previous.cursor == context.cursor
+		and last_lua == "rtpax_preserve_wildcard.complete" then
+		if not invoke("possible-completions") then buffer:ding() end
+		return
+	end
+	previous = nil
+	buffer:beginundogroup()
+	active = context
+	local succeeded = invoke("complete")
+	active = nil
+	if context and succeeded then restore_pattern(buffer, context) end
+	buffer:endundogroup()
+	if not succeeded then buffer:ding() end
+end
+
+clink.onbeginedit(function() previous = nil end)
+
+local binding = [["luafunc:rtpax_preserve_wildcard.complete"]]
+rl.describemacro(binding, "Complete, applying matched portions and preserving unresolved wildcard constraints")
+for _, keymap in ipairs({ "emacs", "vi-insert", "vi-command" }) do
+	local current = rl.getbinding([["\C-i"]], keymap)
+	if current == "complete" or current == [["luafunc:rtpax_globstar.complete"]] then
+		rl.setbinding([["\C-i"]], binding, keymap)
+	end
+end

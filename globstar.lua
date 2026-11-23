@@ -39,31 +39,6 @@ local function component_matches(pattern, name)
 	return path.fnmatch(clink.lower(pattern), clink.lower(name), "e")
 end
 
-local function pattern_matches(pattern, name)
-	local parts, names, memo = {}, {}, {}
-	for part in rl.expandtilde(pattern):gmatch("[^\\]+") do parts[#parts + 1] = part end
-	for part in name:gmatch("[^\\]+") do names[#names + 1] = part end
-	if pattern:sub(-1) == "\\" then parts[#parts + 1] = "" end
-	if parts[#parts] ~= "**" then parts[#parts] = parts[#parts] .. "*" end
-	local function matches(index, position)
-		local key = index .. ":" .. position
-		if memo[key] ~= nil then return memo[key] end
-		local result
-		if index > #parts then
-			result = position > #names
-		elseif parts[index] == "**" then
-			result = matches(index + 1, position)
-				or (position <= #names and matches(index, position + 1))
-		else
-			result = position <= #names and component_matches(parts[index], names[position])
-				and matches(index + 1, position + 1)
-		end
-		memo[key] = result
-		return result
-	end
-	return matches(1, 1)
-end
-
 local function collect_matches(base, components, directories_only, depth_limit)
 	local matches, seen, visited = {}, {}, {}
 	local stack = { { directory = base, index = 1, depth = 0 } }
@@ -136,28 +111,6 @@ local function replace(buffer, start, text)
 	buffer:remove(start, buffer:getcursor())
 	buffer:setcursor(start)
 	buffer:insert(text)
-end
-
-local function preserved_pattern(word, matches, original)
-	local directory = word:match("^(.*[/\\])") or ""
-	-- Only advance the search root. Retaining the entire remaining expression
-	-- avoids turning a whole-component ** into an embedded double star.
-	local magic = original:find("[*?]")
-	local suffix_start = (original:sub(1, magic - 1):match("^.*\\()")) or 1
-	if suffix_start == 1 and original:sub(2, 2) == ":" then suffix_start = 3 end
-	local suffix = original:sub(suffix_start)
-	-- Wildcard directory components before ** cannot safely be rebased.
-	if not suffix:match("^%*%*\\") and suffix ~= "**" then return original end
-	for _, match in ipairs(matches) do
-		if clink.lower(match.match:sub(1, #directory)) ~= clink.lower(directory) then
-			return original
-		end
-	end
-	local proposed = directory .. suffix
-	for _, match in ipairs(matches) do
-		if not pattern_matches(proposed, match.match) then return original end
-	end
-	return proposed
 end
 
 rtpax_globstar = rtpax_globstar or {}
@@ -289,7 +242,7 @@ function rtpax_globstar.try_complete(buffer, line_state)
 	end
 	local _, last_lua = rl.getlastcommand()
 	local listing = previous and previous.line == line and previous.cursor == cursor
-		and (last_lua == "rtpax_globstar.complete" or last_lua == "rtpax_preserve_suffix.complete")
+		and (last_lua == "rtpax_globstar.complete" or last_lua == "rtpax_preserve_wildcard.complete")
 	previous = nil
 	matches = filter_matches(matches, listing and "?" or "\t")
 	if #matches == 0 then
@@ -307,13 +260,15 @@ function rtpax_globstar.try_complete(buffer, line_state)
 		if length >= 0 then prefix = prefix:sub(1, length) end
 	end
 	local replacement = raw
-	if not listing and prefix ~= "" then
+	if not listing then
 		local full = false
 		for _, match in ipairs(matches) do
 			if clink.lower(prefix) == clink.lower(match.match) then full = true end
 		end
-		if not full and rtpax_preserve_suffix and settings.get("rtpax.preserve_suffix") then
-			prefix = preserved_pattern(prefix, matches, word)
+		if not full and rtpax_preserve_wildcard and settings.get("rtpax.preserve_wildcard") then
+			prefix = rtpax_preserve_wildcard.preserve(word, prefix, matches, true)
+		elseif prefix == "" then
+			prefix = word
 		end
 		if prefix ~= word then
 			replacement = (raw:sub(1, 1) == '"' or rl.needquotes(prefix)) and '"' .. prefix or prefix
