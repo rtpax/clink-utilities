@@ -1,5 +1,6 @@
 settings.add("rtpax.globstar", true, "Complete ** across directory levels",
 	"A whole ** path component matches zero or more directories, subject to rtpax.globstar_depth.\n"
+	.. "Requires match.wild; when it is false, this function performs ordinary completion only.\n"
 	.. "Applies automatically only when Tab is bound to standard Readline complete.\n"
 	.. "Custom Tab bindings are not replaced. To bind explicitly in .inputrc, use:\n"
 	.. [["\C-i": "luafunc:rtpax_globstar.complete"]]

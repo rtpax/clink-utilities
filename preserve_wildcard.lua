@@ -1,5 +1,6 @@
 settings.add("rtpax.preserve_wildcard", true, "Preserve unresolved wildcard constraints in partial completions",
 	"Applies automatically only when Tab is bound to standard Readline complete (including the globstar wrapper).\n"
+	.. "Requires match.wild; when it is false, this function performs ordinary completion only.\n"
 	.. "Custom Tab bindings are not replaced. To bind explicitly in .inputrc, use:\n"
 	.. [["\C-i": "luafunc:rtpax_preserve_wildcard.complete"]])
 
@@ -19,6 +20,7 @@ end
 
 local observer = clink.generator(0)
 function observer:generate()
+	if not settings.get("match.wild") then return false end
 	-- Register at the end of the filter chain, after generators hide matches.
 	clink.onfiltermatches(function()
 		clink.onfiltermatches(capture_matches)
@@ -210,6 +212,11 @@ local function restore_pattern(buffer, context)
 end
 
 function rtpax_preserve_wildcard.complete(buffer, line_state)
+	if not settings.get("match.wild") then
+		active, previous = nil, nil
+		if not invoke("complete") then buffer:ding() end
+		return
+	end
 	if rtpax_globstar and rtpax_globstar.try_complete(buffer, line_state) then
 		previous = { line = buffer:getbuffer(), cursor = buffer:getcursor() }
 		return
