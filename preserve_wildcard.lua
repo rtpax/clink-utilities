@@ -7,6 +7,7 @@ settings.add("rtpax.preserve_wildcard", true, "Preserve unresolved wildcard cons
 settings.add("rtpax.preserve_wildcard_suffix", true, "Expand common suffixes in wildcard completions",
 	"Expand shared trailing text as well as common prefixes, while retaining unresolved wildcard constraints.\n"
 	.. "For example, Ford*ser can become Ford*Parser. Disable for prefix-only preservation.\n"
+	.. "Backward expansion refines leading/internal wildcards, never an explicit or implicit trailing wildcard.\n"
 	.. "Requires rtpax.preserve_wildcard and match.wild.")
 
 local active
@@ -76,8 +77,9 @@ local function equal(left, right)
 	return string.matchlen(clink.lower(left), clink.lower(right)) == -1
 end
 
-local function advance(tokens, chars, backward)
+local function advance(tokens, chars, backward, endings)
 	local states = closure(tokens, { true }, not backward or #chars == 0 or chars[1] == "\\")
+	if endings and states[#tokens + 1] then endings[#endings + 1] = 0 end
 	for position, character in ipairs(chars) do
 		local next_states = {}
 		for index in pairs(states) do
@@ -95,6 +97,7 @@ local function advance(tokens, chars, backward)
 		local boundary = character == "\\"
 		if backward then boundary = position == #chars or chars[position + 1] == "\\" end
 		states = closure(tokens, next_states, boundary)
+		if endings and states[#tokens + 1] then endings[#endings + 1] = position end
 	end
 	return states
 end
@@ -112,23 +115,15 @@ local function admits(tokens, names)
 	return true
 end
 
-local function expand_suffix(pattern, names, recursive)
-	local suffix = reversed(names[1])
-	for index = 2, #names do
-		local name, length = names[index], 0
-		while length < math.min(#suffix, #name) and equal(suffix[length + 1], name[#name - length]) do
-			length = length + 1
-		end
-		while #suffix > length do table.remove(suffix) end
-	end
-	if #suffix == 0 then return pattern end
-	local source = pattern
-	if recursive and (source == "**" or source:sub(-3) == "\\**") then source = source .. "\\*" end
-	local forward, tokens = tokenize(source, recursive), {}
+local function refine_suffix(pattern, names, recursive, suffix, trailing)
+	local original = pattern .. trailing
+	if #suffix == 0 then return original end
+	local forward, tokens = tokenize(pattern, recursive), {}
+	table.remove(forward)
 	for index = #forward, 1, -1 do
 		local token = forward[index]
 		tokens[#tokens + 1] = { kind = token.kind,
-			text = index == #forward and "*" or table.concat(reversed(characters(token.text))) }
+			text = table.concat(reversed(characters(token.text))) }
 	end
 	while #suffix > 0 do
 		-- Reverse traversal exits a ** directory run before a separator,
@@ -138,13 +133,65 @@ local function expand_suffix(pattern, names, recursive)
 			if states[index] then
 				local remainder = {}
 				for rest = index, #tokens do remainder[#remainder + 1] = tokens[rest].text end
-				local proposed = table.concat(reversed(characters(table.concat(suffix) .. table.concat(remainder))))
+				local proposed = table.concat(reversed(characters(table.concat(suffix) .. table.concat(remainder)))) .. trailing
 				if admits(tokenize(proposed, recursive), names) then
-					return equal(proposed, pattern) and pattern or proposed
+					return equal(proposed, original) and original or proposed
 				end
 			end
 		end
 		table.remove(suffix)
+	end
+	return original
+end
+
+local function shared_suffix(names, endings, first)
+	local suffix = {}
+	for index = first, 1, -1 do suffix[#suffix + 1] = names[1][index] end
+	for index = 2, #names do
+		local name, longest = names[index], 0
+		for _, ending in ipairs(endings[index]) do
+			local length = 0
+			while length < math.min(#suffix, ending) and equal(suffix[length + 1], name[ending - length]) do
+				length = length + 1
+			end
+			longest = math.max(longest, length)
+		end
+		while #suffix > longest do table.remove(suffix) end
+	end
+	return suffix
+end
+
+local function expand_suffix(pattern, names, recursive)
+	local tokens, endings, suffixes, seen = tokenize(pattern, recursive), {}, {}, {}
+	-- Leave trailing wildcards untouched and align before them.
+	-- A candidate may have several valid alignments; retain all of them.
+	table.remove(tokens)
+	local trailing = ""
+	while #tokens > 0 and (tokens[#tokens].kind == "*" or tokens[#tokens].kind == "recursive-tail") do
+		trailing = table.remove(tokens).text .. trailing
+	end
+	if #tokens == 0 then return pattern end
+	local source = {}
+	for _, token in ipairs(tokens) do source[#source + 1] = token.text end
+	source = table.concat(source)
+	for index, name in ipairs(names) do
+		endings[index] = {}
+		advance(tokens, name, false, endings[index])
+	end
+	for _, ending in ipairs(endings[1]) do
+		local suffix = shared_suffix(names, endings, ending)
+		local key = table.concat(suffix)
+		if not seen[key] then
+			seen[key] = true
+			suffixes[#suffixes + 1] = suffix
+		end
+	end
+	table.sort(suffixes, function(left, right) return #left > #right end)
+	for _, suffix in ipairs(suffixes) do
+		local proposed = refine_suffix(source, names, recursive, suffix, trailing)
+		if proposed ~= pattern then
+			return proposed
+		end
 	end
 	return pattern
 end
