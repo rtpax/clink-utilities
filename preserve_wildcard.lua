@@ -8,6 +8,7 @@ settings.add("rtpax.preserve_wildcard_suffix", true, "Expand common suffixes in 
 	"Expand shared trailing text as well as common prefixes, while retaining unresolved wildcard constraints.\n"
 	.. "For example, Ford*ser can become Ford*Parser. Disable for prefix-only preservation.\n"
 	.. "Backward expansion refines leading/internal wildcards, never an explicit or implicit trailing wildcard.\n"
+	.. "Wildcards are refined left to right, validating each change before processing the next wildcard.\n"
 	.. "Requires rtpax.preserve_wildcard and match.wild.")
 
 local active
@@ -115,8 +116,8 @@ local function admits(tokens, names)
 	return true
 end
 
-local function refine_suffix(pattern, names, recursive, suffix, trailing)
-	local original = pattern .. trailing
+local function refine_suffix(pattern, names, recursive, suffix, before, trailing)
+	local original = before .. pattern .. trailing
 	if #suffix == 0 then return original end
 	local forward, tokens = tokenize(pattern, recursive), {}
 	table.remove(forward)
@@ -133,7 +134,7 @@ local function refine_suffix(pattern, names, recursive, suffix, trailing)
 			if states[index] then
 				local remainder = {}
 				for rest = index, #tokens do remainder[#remainder + 1] = tokens[rest].text end
-				local proposed = table.concat(reversed(characters(table.concat(suffix) .. table.concat(remainder)))) .. trailing
+				local proposed = before .. table.concat(reversed(characters(table.concat(suffix) .. table.concat(remainder)))) .. trailing
 				if admits(tokenize(proposed, recursive), names) then
 					return equal(proposed, original) and original or proposed
 				end
@@ -161,19 +162,10 @@ local function shared_suffix(names, endings, first)
 	return suffix
 end
 
-local function expand_suffix(pattern, names, recursive)
-	local tokens, endings, suffixes, seen = tokenize(pattern, recursive), {}, {}, {}
-	-- Leave trailing wildcards untouched and align before them.
-	-- A candidate may have several valid alignments; retain all of them.
+local function expand_boundary(before, segment, trailing, names, recursive)
+	local prefix = before .. segment
+	local tokens, endings, suffixes, seen = tokenize(prefix, recursive), {}, {}, {}
 	table.remove(tokens)
-	local trailing = ""
-	while #tokens > 0 and (tokens[#tokens].kind == "*" or tokens[#tokens].kind == "recursive-tail") do
-		trailing = table.remove(tokens).text .. trailing
-	end
-	if #tokens == 0 then return pattern end
-	local source = {}
-	for _, token in ipairs(tokens) do source[#source + 1] = token.text end
-	source = table.concat(source)
 	for index, name in ipairs(names) do
 		endings[index] = {}
 		advance(tokens, name, false, endings[index])
@@ -188,12 +180,41 @@ local function expand_suffix(pattern, names, recursive)
 	end
 	table.sort(suffixes, function(left, right) return #left > #right end)
 	for _, suffix in ipairs(suffixes) do
-		local proposed = refine_suffix(source, names, recursive, suffix, trailing)
-		if proposed ~= pattern then
-			return proposed
+		local proposed = refine_suffix(segment, names, recursive, suffix, before, trailing)
+		if proposed ~= prefix .. trailing then
+			return proposed:sub(1, #proposed - #trailing)
 		end
 	end
-	return pattern
+	return prefix
+end
+
+local function is_wildcard(token)
+	return token.kind == "*" or token.kind == "?" or token.kind == "recursive" or token.kind == "recursive-tail"
+end
+
+local function expand_suffix(pattern, names, recursive)
+	local tokens, before, index = tokenize(pattern, recursive), "", 1
+	table.remove(tokens)
+	while index <= #tokens do
+		local last = index + 1
+		if is_wildcard(tokens[index]) then
+			while last <= #tokens and not is_wildcard(tokens[last]) do last = last + 1 end
+		end
+		local segment = {}
+		for position = index, last - 1 do segment[#segment + 1] = tokens[position].text end
+		segment = table.concat(segment)
+		if is_wildcard(tokens[index]) and last > index + 1 then
+			local trailing = {}
+			for position = last, #tokens do trailing[#trailing + 1] = tokens[position].text end
+			-- Commit one wildcard before aligning the next, so overlapping
+			-- literals cannot be consumed independently by both refinements.
+			before = expand_boundary(before, segment, table.concat(trailing), names, recursive)
+		else
+			before = before .. segment
+		end
+		index = last
+	end
+	return before
 end
 
 rtpax_preserve_wildcard = rtpax_preserve_wildcard or {}
