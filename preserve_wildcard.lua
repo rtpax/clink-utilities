@@ -192,6 +192,26 @@ local function is_wildcard(token)
 	return token.kind == "*" or token.kind == "?" or token.kind == "recursive" or token.kind == "recursive-tail"
 end
 
+local function expand_internal_prefix(prefix, trailing, names, recursive)
+	local tokens, endings = tokenize(prefix, recursive), {}
+	table.remove(tokens)
+	advance(tokens, names[1], false, endings)
+	local best, longest = prefix, 0
+	for _, ending in ipairs(endings) do
+		local extra = ""
+		for position = ending + 1, #names[1] do
+			local character = names[1][position]
+			if character == "\\" then break end
+			extra = extra .. character
+			if position - ending > longest
+				and admits(tokenize(prefix .. extra .. trailing, recursive), names) then
+				best, longest = prefix .. extra, position - ending
+			end
+		end
+	end
+	return best
+end
+
 local function expand_suffix(pattern, names, recursive)
 	local tokens, before, index = tokenize(pattern, recursive), "", 1
 	table.remove(tokens)
@@ -209,6 +229,13 @@ local function expand_suffix(pattern, names, recursive)
 			-- Commit one wildcard before aligning the next, so overlapping
 			-- literals cannot be consumed independently by both refinements.
 			before = expand_boundary(before, segment, table.concat(trailing), names, recursive)
+			local internal = false
+			for position = last, #tokens do
+				if not is_wildcard(tokens[position]) then internal = true; break end
+			end
+			if internal then
+				before = expand_internal_prefix(before, table.concat(trailing), names, recursive)
+			end
 		else
 			before = before .. segment
 		end
