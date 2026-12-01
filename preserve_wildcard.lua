@@ -8,6 +8,7 @@ settings.add("rtpax.preserve_wildcard_suffix", true, "Expand common suffixes in 
 	"Expand shared trailing text as well as common prefixes, while retaining unresolved wildcard constraints.\n"
 	.. "For example, Ford*ser can become Ford*Parser. Disable for prefix-only preservation.\n"
 	.. "Backward expansion refines leading/internal wildcards, never an explicit or implicit trailing wildcard.\n"
+	.. "Forward expansion can extend a trailing wildcard's prefix, e.g. *startup becomes *startupmonitor.lua.\n"
 	.. "Wildcards are refined left to right, validating each change before processing the next wildcard.\n"
 	.. "Requires rtpax.preserve_wildcard and match.wild.")
 
@@ -192,7 +193,7 @@ local function is_wildcard(token)
 	return token.kind == "*" or token.kind == "?" or token.kind == "recursive" or token.kind == "recursive-tail"
 end
 
-local function expand_internal_prefix(prefix, trailing, names, recursive)
+local function expand_prefix(prefix, trailing, names, recursive)
 	local tokens, endings = tokenize(prefix, recursive), {}
 	table.remove(tokens)
 	advance(tokens, names[1], false, endings)
@@ -229,13 +230,7 @@ local function expand_suffix(pattern, names, recursive)
 			-- Commit one wildcard before aligning the next, so overlapping
 			-- literals cannot be consumed independently by both refinements.
 			before = expand_boundary(before, segment, table.concat(trailing), names, recursive)
-			local internal = false
-			for position = last, #tokens do
-				if not is_wildcard(tokens[position]) then internal = true; break end
-			end
-			if internal then
-				before = expand_internal_prefix(before, table.concat(trailing), names, recursive)
-			end
+			before = expand_prefix(before, table.concat(trailing), names, recursive)
 		else
 			before = before .. segment
 		end

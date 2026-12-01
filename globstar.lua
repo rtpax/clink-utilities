@@ -280,7 +280,13 @@ function rtpax_globstar.try_complete(buffer, line_state)
 	if not listing then
 		local full = false
 		for _, match in ipairs(matches) do
-			if clink.lower(prefix) == clink.lower(match.match) then full = true end
+			if clink.lower(prefix) == clink.lower(match.match) then
+				full = true
+				-- Entering a directory that is also a shared prefix would
+				-- replace recursive sibling candidates with its direct contents.
+				if match.type:match("^dir") then prefix = word end
+				break
+			end
 		end
 		if not full and rtpax_preserve_wildcard and settings.get("rtpax.preserve_wildcard") then
 			prefix = rtpax_preserve_wildcard.preserve(word, prefix, matches, true)
