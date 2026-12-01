@@ -176,7 +176,7 @@ function rtpax_completions.accept_line(buffer)
 			for _, row in ipairs(rows) do
 				local text = row.text
 				if row.description and row.description ~= "" then
-					text = text .. string.rep(" ", column_width - row.width + 2) .. row.description
+					text = text .. string.rep(" ", column_width - row.width + 4) .. row.description
 				end
 				output[#output + 1] = text .. "\n"
 			end
