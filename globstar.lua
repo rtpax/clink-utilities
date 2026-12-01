@@ -145,9 +145,6 @@ end
 
 local function show_matches(buffer, start, matches)
 	local query = buffer:getbuffer():sub(start, buffer:getcursor() - 1):gsub('"', "")
-	local carrier = { { match = query .. "1", type = "word" } }
-	local count = rl.setmatches(carrier)
-	if count ~= 1 then error("globstar.lua: could not initialize the match list") end
 	local displayed = {}
 	for index, match in ipairs(matches) do
 		local copy = {}
@@ -159,25 +156,9 @@ local function show_matches(buffer, start, matches)
 		copy.display = match.match
 		displayed[#displayed + 1] = copy
 	end
-	-- The carrier matches the unchanged query. Only the display callback
-	-- substitutes recursive results; Readline never inserts the carrier.
-	local active, rendering = true, carrier
-	clink.onfiltermatches(function()
-		if active then
-			clink.onfiltermatches(function()
-				if active then return rendering end
-			end)
-		end
-	end)
-	clink.ondisplaymatches(function()
-		if active then
-			rendering = displayed
-			return displayed
-		end
-	end)
-	local succeeded = invoke("possible-completions")
-	active = false
-	if not succeeded then buffer:ding() end
+	local count = rl.setmatches(displayed)
+	if count ~= #displayed then error("globstar.lua: could not install display entries") end
+	if not invoke("possible-completions") then buffer:ding() end
 end
 
 local function complete_match(buffer, start, raw, match)
