@@ -153,7 +153,9 @@ local function show_matches(buffer, start, matches)
 		-- Display results undergo native selection too. Unique query-prefixed
 		-- keys survive that selection; only the real path is shown to the user.
 		copy.match = query .. index
-		copy.display = match.match
+		local color = rl.getmatchcolor(match)
+		-- An empty file color must not inherit the synthetic word's bold style.
+		copy.display = "\x1b[m" .. color .. match.match .. "\x1b[m"
 		displayed[#displayed + 1] = copy
 	end
 	local count = rl.setmatches(displayed)
