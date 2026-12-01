@@ -10,6 +10,16 @@ settings.add("rtpax.globstar_depth", 32, "Maximum globstar directory depth",
 
 local previous
 
+local function load_module(name)
+	-- Shared code lives in the modules directory beside this script.
+	if clink.addpackagepath then clink.addpackagepath() end
+	local ok, result = pcall(require, name)
+	if ok then return result end
+	if not tostring(result):find("module '" .. name .. "' not found", 1, true) then error(result, 0) end
+end
+
+local highlight = load_module("rtpax_wildcard_highlight")
+
 local function invoke(command, count)
 	local result = rl.invokecommand(command, count)
 	return result ~= nil and result ~= false and result ~= 0
@@ -143,9 +153,10 @@ local function filter_matches(matches, completion_type)
 	return filtered
 end
 
-local function show_matches(buffer, start, matches)
+local function show_matches(buffer, start, matches, pattern)
 	local query = buffer:getbuffer():sub(start, buffer:getcursor() - 1):gsub('"', "")
 	local displayed = {}
+	local prefix = highlight and highlight.enabled() and highlight.prefix_color()
 	for index, match in ipairs(matches) do
 		local copy = {}
 		for key, value in pairs(match) do copy[key] = value end
@@ -154,8 +165,14 @@ local function show_matches(buffer, start, matches)
 		-- keys survive that selection; only the real path is shown to the user.
 		copy.match = query .. index
 		local color = rl.getmatchcolor(match)
-		-- An empty file color must not inherit the synthetic word's bold style.
-		copy.display = "\x1b[m" .. color .. match.match .. "\x1b[m"
+		local marks = prefix and highlight.marks({ pattern }, match.match, { recursive = true })
+		if marks then
+			-- Color the text matched by the pattern's literal characters.
+			copy.display = highlight.render(match.match, marks, prefix, color, false)
+		else
+			-- An empty file color must not inherit the synthetic word's bold style.
+			copy.display = "\x1b[m" .. color .. match.match .. "\x1b[m"
+		end
 		displayed[#displayed + 1] = copy
 	end
 	local count = rl.setmatches(displayed)
@@ -291,7 +308,7 @@ function rtpax_globstar.try_complete(buffer, line_state)
 	end
 	if listing or not changed or rl.isvariabletrue("show-all-if-ambiguous") then
 		if not changed or invoke("backward-char", 0) then
-			show_matches(buffer, start, matches)
+			show_matches(buffer, start, matches, expanded_base .. word:sub(#base + 1))
 		else
 			buffer:ding()
 		end

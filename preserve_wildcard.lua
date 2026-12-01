@@ -15,6 +15,16 @@ settings.add("rtpax.preserve_wildcard_suffix", true, "Expand common suffixes in 
 local active
 local previous
 
+local function load_module(name)
+	-- Shared code lives in the modules directory beside this script.
+	if clink.addpackagepath then clink.addpackagepath() end
+	local ok, result = pcall(require, name)
+	if ok then return result end
+	if not tostring(result):find("module '" .. name .. "' not found", 1, true) then error(result, 0) end
+end
+
+local highlight = load_module("rtpax_wildcard_highlight")
+
 local function invoke(command)
 	local result = rl.invokecommand(command)
 	return result ~= nil and result ~= false and result ~= 0
@@ -24,6 +34,28 @@ local function capture_matches(matches)
 	if active then
 		active.matches = matches
 	end
+end
+
+-- Lists matches with the pattern's literal text highlighted. Matches are
+-- installed with rl.setmatches() rather than an ondisplaymatches handler:
+-- a registered display filter makes Clink regenerate matches before every
+-- completion, which changes how complete inserts text for wildcard words.
+local function list_highlighted(buffer, context, matches)
+	if not highlight or not context or not matches or #matches < 2 or not highlight.enabled() then
+		return false
+	end
+	local word = buffer:getbuffer():sub(context.start, buffer:getcursor() - 1):gsub('"', "")
+	if not highlight.has_pattern(word) then return false end
+	local entries = {}
+	for index, match in ipairs(matches) do
+		local copy = {}
+		for key, value in pairs(match) do copy[key] = value end
+		entries[index] = copy
+	end
+	highlight.decorate(word, entries)
+	if rl.setmatches(entries) ~= #entries then return false end
+	if not invoke("possible-completions") then buffer:ding() end
+	return true
 end
 
 local observer = clink.generator(0)
@@ -376,15 +408,35 @@ function rtpax_preserve_wildcard.complete(buffer, line_state)
 	if context and previous and previous.line == context.line
 		and previous.cursor == context.cursor
 		and last_lua == "rtpax_preserve_wildcard.complete" then
-		if not invoke("possible-completions") then buffer:ding() end
+		if not list_highlighted(buffer, context, previous.matches)
+			and not invoke("possible-completions") then
+			buffer:ding()
+		end
 		return
 	end
 	previous = nil
+	-- With show-all-if-ambiguous, complete would list matches before the
+	-- pattern is restored; defer that listing so it can be highlighted.
+	local defer_listing = highlight ~= nil and context ~= nil and highlight.enabled()
+		and highlight.has_pattern(context.word) and rl.isvariabletrue("show-all-if-ambiguous")
 	buffer:beginundogroup()
 	active = context
-	local succeeded = invoke("complete")
+	if defer_listing then rl.setvariable("show-all-if-ambiguous", "off") end
+	local ok, succeeded = pcall(invoke, "complete")
+	if defer_listing then rl.setvariable("show-all-if-ambiguous", "on") end
 	active = nil
-	if context and succeeded then restore_pattern(buffer, context) end
+	if not ok then
+		buffer:endundogroup()
+		error(succeeded, 0)
+	end
+	if context and succeeded then
+		restore_pattern(buffer, context)
+		if previous then previous.matches = context.matches end
+	end
+	if succeeded and defer_listing and not list_highlighted(buffer, context, context.matches)
+		and context.matches and #context.matches > 1 then
+		invoke("possible-completions")
+	end
 	buffer:endundogroup()
 	if not succeeded then buffer:ding() end
 end
