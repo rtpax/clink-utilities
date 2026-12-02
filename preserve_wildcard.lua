@@ -344,6 +344,25 @@ local function get_context(buffer, line_state)
 	}
 end
 
+-- With match.expand_abbrev, a path matching nothing has its directories
+-- expanded when unique (te\*x becomes tests\*x), and matches are generated
+-- for the expanded path without editing the input. Preserve that path, so
+-- te\*x completes like tests\*x instead of being left unchanged.
+local function effective_pattern(word, matches)
+	if not settings.get("match.expand_abbrev") or not os.expandabbreviatedpath then return word end
+	local names = {}
+	for _, match in ipairs(matches) do
+		names[#names + 1] = characters(match.match:gsub("/", "\\"):gsub("\\$", ""))
+	end
+	local typed = (rl.expandtilde(word)):gsub("/", "\\")
+	if admits(tokenize(typed, false), names) then return word end
+	local expanded, rest, unique = os.expandabbreviatedpath(typed)
+	if not expanded or not unique then return word end
+	local candidate = (expanded .. rest):gsub("/", "\\")
+	if admits(tokenize(candidate, false), names) then return candidate end
+	return word
+end
+
 local function restore_pattern(buffer, context)
 	local matches = context.matches
 	if not matches or #matches < 2 then
@@ -376,7 +395,7 @@ local function restore_pattern(buffer, context)
 			if length >= 0 then word = word:sub(1, length) end
 		end
 	end
-	local replacement = rtpax_preserve_wildcard.preserve(context.word, word, matches, false)
+	local replacement = rtpax_preserve_wildcard.preserve(effective_pattern(context.word, matches), word, matches, false)
 	if replacement == raw:gsub('"', "") then
 		previous = { line = buffer:getbuffer(), cursor = buffer:getcursor() }
 		return false
