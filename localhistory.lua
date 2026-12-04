@@ -10,8 +10,12 @@ local commands_stream_name = "rtpax.localhistory.commands.v2"
 local baseline = {}
 local commands = {}
 local initialized = false
+-- position is the history index being shown, or nil for the line being typed.
+-- edits holds the modified text of each visited entry (keyed by index, with
+-- history_count() + 1 for the line being typed) until the next command starts,
+-- matching how readline keeps edits to history lines while navigating.
 local position
-local saved_input
+local edits = {}
 
 local function read_records(stream)
 	local records = {}
@@ -99,7 +103,7 @@ end
 
 local function reset_navigation()
 	position = nil
-	saved_input = nil
+	edits = {}
 end
 
 local function remember_command(line)
@@ -145,6 +149,20 @@ local function replace_input(buffer, value)
 	buffer:endundogroup()
 end
 
+local function move_to(buffer, new_position)
+	local count = history_count()
+	local current = position or count + 1
+	local line = buffer:getbuffer()
+	if current > count or line ~= history_item(current) then
+		edits[current] = line
+	else
+		edits[current] = nil
+	end
+
+	position = new_position <= count and new_position or nil
+	replace_input(buffer, edits[new_position] or history_item(new_position) or "")
+end
+
 local function invoke_original(buffer, binding)
 	if not binding or not rl.invokecommand(binding) then
 		buffer:ding()
@@ -164,17 +182,13 @@ local function navigate_up(buffer, original_binding)
 		return
 	end
 
-	if not position then
-		saved_input = buffer:getbuffer()
-		position = count
-	elseif position > 1 then
-		position = position - 1
-	else
+	local current = position or count + 1
+	if current <= 1 then
 		buffer:ding()
 		return
 	end
 
-	replace_input(buffer, history_item(position))
+	move_to(buffer, current - 1)
 end
 
 local function navigate_down(buffer, original_binding)
@@ -189,14 +203,7 @@ local function navigate_down(buffer, original_binding)
 		return
 	end
 
-	if position < history_count() then
-		position = position + 1
-		replace_input(buffer, history_item(position))
-	else
-		replace_input(buffer, saved_input or "")
-		position = nil
-		saved_input = nil
-	end
+	move_to(buffer, position + 1)
 end
 
 clink.onbeginedit(reset_navigation)
