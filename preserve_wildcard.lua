@@ -1,16 +1,8 @@
-settings.add("rtpax.preserve_wildcard", true, "Preserve unresolved wildcard constraints in partial completions",
-	"Applies automatically only when Tab is bound to standard Readline complete (including the globstar wrapper).\n"
-	.. "Requires match.wild; when it is false, this function performs ordinary completion only.\n"
-	.. "Common suffixes are expanded by default; disable rtpax.preserve_wildcard_suffix for prefix-only behavior.\n"
-	.. "Custom Tab bindings are not replaced. To bind explicitly in .inputrc, use:\n"
-	.. [["\C-i": "luafunc:rtpax_preserve_wildcard.complete"]])
-settings.add("rtpax.preserve_wildcard_suffix", true, "Expand common suffixes in wildcard completions",
-	"Expand shared trailing text as well as common prefixes, while retaining unresolved wildcard constraints.\n"
-	.. "For example, Ford*ser can become Ford*Parser. Disable for prefix-only preservation.\n"
-	.. "Backward expansion refines leading/internal wildcards, never an explicit or implicit trailing wildcard.\n"
-	.. "Forward expansion can extend a trailing wildcard's prefix, e.g. *startup becomes *startupmonitor.lua.\n"
-	.. "Wildcards are refined left to right, validating each change before processing the next wildcard.\n"
-	.. "Requires rtpax.preserve_wildcard and match.wild.")
+settings.add("rtpax.preserve_wildcard", true, "Keep wildcards in partial completions",
+	"Tab fills in the shared part of the matches but keeps the wildcards, e.g. f*.json becomes file*.json.\n"
+	.. "Requires match.wild. Used when Tab is bound to complete; see the README for custom Tab bindings.")
+settings.add("rtpax.preserve_wildcard_suffix", true, "Also fill in shared endings",
+	"For example, Ford*ser can become Ford*Parser. Requires rtpax.preserve_wildcard.")
 
 local active
 local previous

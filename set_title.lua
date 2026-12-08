@@ -1,5 +1,5 @@
-settings.add("rtpax.cwd_title", true, "Show working directory in terminal title")
-settings.add("rtpax.title", "cmd", "Set terminal title")
+settings.add("rtpax.cwd_title", true, "Show the current directory in the terminal title")
+settings.add("rtpax.title", "cmd", "Terminal title text")
 
 local current_cwd = ""
 local current_title = ""

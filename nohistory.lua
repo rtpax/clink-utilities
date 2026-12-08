@@ -1,8 +1,8 @@
 settings.add(
 	"rtpax.nohistory",
 	true,
-	"Honor NOHISTORY when saving history",
-	"Suppresses command history when NOHISTORY is set to a value other than 0, false, no, or an empty string."
+	"Don't save history while NOHISTORY is set",
+	"Values 0, false, and no count as unset."
 )
 
 local history_allowed_values = {

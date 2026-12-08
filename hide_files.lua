@@ -1,7 +1,5 @@
-settings.add("rtpax.hide_files", false, "Hide file matches beside other matches for an empty word",
-	"When completing an empty word, removes file and directory matches if any other\n"
-	.. "kind of match is also available. For example, `clink config theme show ` then\n"
-	.. "lists only themes. Type at least one character to include files and directories again.")
+settings.add("rtpax.hide_files", false, "Hide files when other matches exist",
+	"When completing an empty word, omit files and directories if there are other matches.")
 
 local function is_path(match)
 	local kind = type(match) == "table" and match.type or nil

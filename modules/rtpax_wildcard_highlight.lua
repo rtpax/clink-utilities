@@ -8,12 +8,9 @@
 
 local M = {}
 
-settings.add("rtpax.wildcard_highlight", true, "Color literal wildcard text in completion lists",
-	"When listing completions for a pattern with a leading or internal wildcard, color every character matched by\n"
-	.. "literal pattern text using the common match prefix color, instead of only the common prefix.\n"
-	.. "Characters matched by * and ? keep the match's normal color.\n"
-	.. "Applies only where Clink would color the common prefix (colored-completion-prefix,\n"
-	.. "color.common_match_prefix, or an so= color rule), and not when completion-prefix-display-length is set.")
+settings.add("rtpax.wildcard_highlight", true, "Highlight wildcard pattern text in completion lists",
+	"Colors the text each match shares with the pattern, not just the common prefix.\n"
+	.. "Uses the common prefix color, so it applies only when that coloring is on.")
 
 local function characters(text)
 	local result = {}

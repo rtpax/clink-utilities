@@ -1,8 +1,8 @@
 settings.add(
     "rtpax.env_update",
     "http_proxy https_proxy no_proxy",
-    "Keep local environment up to date with registry",
-    "Space-separated variable names. Reads the user environment once per refresh, and the system environment only when needed. User values take precedence."
+    "Variables to refresh from the registry",
+    "Space-separated names, refreshed before each command. User values take precedence over system values."
 )
 
 local skipped_update = false

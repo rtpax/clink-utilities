@@ -8,8 +8,8 @@ _G.rtpax_startupmonitor_loaded = true
 settings.add(
 	"rtpax.startupmonitor",
 	false,
-	"Measure startup time of Clink",
-	"Measures time spent in each Lua source file from the beginning of profile script loading through the first prompt."
+	"Report Clink startup time per script",
+	"Shows the time spent in each Lua script before the first prompt."
 )
 
 if not settings.get("rtpax.startupmonitor") then

@@ -1,5 +1,8 @@
-settings.add("rtpax.env_patch_command", "", "CMD command to capture as an environment patch", "Empty disables environment patching. The trusted command is called on a cache miss; later sessions replay its environment changes.")
-settings.add("rtpax.env_patch_applied_check", { "anchored", "contains", "disabled", "marker" }, "Environment patch repeat detection", "Anchored checks list prefixes/suffixes at their ends; contains checks anywhere; disabled always applies an applicable patch, even if inherited; marker skips setup when RTPAX_ENV_PATCH_APPLIED is nonempty.")
+settings.add("rtpax.env_patch_command", "", "Setup command whose environment changes are cached",
+	"Runs only when there is no valid cache; otherwise its cached changes are reapplied. Empty disables this.")
+settings.add("rtpax.env_patch_applied_check", { "anchored", "contains", "disabled", "marker" }, "How to detect an already-applied patch",
+	"anchored: list entries are found at the start or end. contains: found anywhere.\n"
+	.. "disabled: always apply. marker: skip when RTPAX_ENV_PATCH_APPLIED is set.")
 
 -- Setup commands can be slow.  Record exact changes and reusable
 -- prepend/append transformations.  A later shell needs to match only the

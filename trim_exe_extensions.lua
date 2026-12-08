@@ -1,4 +1,4 @@
-settings.add("rtpax.trim_exe", true, "Hide .exe extensions for commands")
+settings.add("rtpax.trim_exe", true, "Hide .exe in command completions")
 
 local function should_trim_exe(str)
     return #str >= 5

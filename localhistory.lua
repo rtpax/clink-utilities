@@ -1,16 +1,14 @@
 settings.add(
 	"rtpax.localhistory",
 	true,
-	"Keep local history",
-	"History for the current session is kept in memory and can be cycled through with the up/down arrows, even if the command is not saved to the history file."
+	"Recall all session commands with Up/Down",
+	"Includes commands that were not saved to history."
 )
 settings.add(
 	"rtpax.cwd_autosuggest",
 	true,
 	"Suggest commands used in the current directory",
-	"Records the directory each saved command ran in, and provides the 'cwd_history' suggester, which suggests\n"
-	.. "the most recent history command used in the current directory. Commands excluded from history are not\n"
-	.. "recorded. To use it, list it before 'history' in autosuggest.strategy, for example:\n"
+	"Provides the cwd_history autosuggest strategy. To use it:\n"
 	.. "clink set autosuggest.strategy cwd_history history completion"
 )
 
