@@ -1,8 +1,8 @@
 settings.add("rtpax.env_patch_command", "", "Setup command whose environment changes are cached",
 	"Runs only when there is no valid cache; otherwise its cached changes are reapplied. Empty disables this.")
-settings.add("rtpax.env_patch_applied_check", { "anchored", "contains", "disabled", "marker" }, "How to detect an already-applied patch",
-	"anchored: list entries are found at the start or end. contains: found anywhere.\n"
-	.. "disabled: always apply. marker: skip when RTPAX_ENV_PATCH_APPLIED is set.")
+settings.add("rtpax.env_patch_applied_check", { "anchored", "contains", "disabled" }, "How to detect an already-applied patch",
+	"For shells that did not inherit this command's patch. anchored: list entries are found\n"
+	.. "at the start or end. contains: found anywhere. disabled: always apply.")
 
 -- Setup commands can be slow.  Record exact changes and reusable
 -- prepend/append transformations.  A later shell needs to match only the
@@ -274,7 +274,7 @@ local function cache_is_applicable(changes, environment)
 end
 
 local function patch_is_already_applied(changes, environment, check_mode)
-	if check_mode == "disabled" or check_mode == "marker" then
+	if check_mode == "disabled" then
 		return false
 	end
 	for _, change in ipairs(changes) do
@@ -291,26 +291,41 @@ local function patch_is_already_applied(changes, environment, check_mode)
 	return true
 end
 
-local function mark_environment_patched()
-	local marker = clink.get_env(applied_marker)
-	if marker and marker ~= "" then
+-- The marker records which command's patch an environment carries, so shells
+-- that inherit it skip setup for that command.  Older versions set it to "1".
+local legacy_marker = "1"
+
+local function marker_for(command)
+	return checksum_parts({ command })
+end
+
+local function mark_environment_patched(command)
+	local value = marker_for(command)
+	if clink.get_env(applied_marker) == value then
 		return true
 	end
-	if not os.setenv(applied_marker, "1") then
+	if not os.setenv(applied_marker, value) then
 		warn("could not set " .. applied_marker .. "; cannot safely track the patched environment")
 		return false
 	end
 	return true
 end
 
-local function apply_changes(changes, check_mode)
-	if not mark_environment_patched() then
+-- CMD's bare `set` lists a snapshot of the environment that CMD refreshes only
+-- between commands, and this script patches after the first prompt's refresh.
+-- When the patch changed anything, run one blank command line (invisible, and
+-- ignored by onendedit handlers that skip blank lines) to refresh it.
+local refresh_pending = false
+
+local function apply_changes(changes, check_mode, command)
+	if not mark_environment_patched(command) then
 		return false
 	end
+	if #changes > 0 then refresh_pending = true end
 	for _, change in ipairs(changes) do
 		if change.kind == "list" then
 			local value = clink.get_env(change.name)
-			if check_mode == "disabled" or check_mode == "marker" or
+			if check_mode == "disabled" or
 				not list_transform_is_applied(change, value, check_mode) then
 				os.setenv(change.name, change.prefix .. value .. change.suffix)
 			end
@@ -473,13 +488,15 @@ local function initialize()
 		return
 	end
 	local applied_check = (settings.get("rtpax.env_patch_applied_check") or "anchored"):lower()
-	if applied_check ~= "anchored" and applied_check ~= "contains" and
-		applied_check ~= "disabled" and applied_check ~= "marker" then
-		warn("rtpax.env_patch_applied_check must be 'anchored', 'contains', 'disabled', or 'marker'; using 'anchored'")
+	if applied_check ~= "anchored" and applied_check ~= "contains" and applied_check ~= "disabled" then
+		warn("rtpax.env_patch_applied_check must be 'anchored', 'contains', or 'disabled'; using 'anchored'")
 		applied_check = "anchored"
 	end
+	-- An inherited patch for this command (or from an older version, which did
+	-- not record the command) is already in place, even if other tools have
+	-- since edited the variables it set.
 	local marker = clink.get_env(applied_marker)
-	if applied_check == "marker" and marker and marker ~= "" then
+	if marker == marker_for(command) or marker == legacy_marker then
 		return
 	end
 	if not cache_directory then
@@ -493,22 +510,22 @@ local function initialize()
 	local cached_environment = snapshot_cache_environment(caches)
 	for _, changes in ipairs(caches) do
 		if patch_is_already_applied(changes, cached_environment, applied_check) then
-			mark_environment_patched()
+			mark_environment_patched(command)
 			return
 		end
 	end
 	for _, changes in ipairs(caches) do
 		if cache_is_applicable(changes, cached_environment) then
-			apply_changes(changes, applied_check)
+			apply_changes(changes, applied_check, command)
 			return
 		end
 	end
 
-	-- The inherited marker survives cache deletion and command changes.  A
-	-- capture here could omit changes that are already present in the parent.
+	-- This shell inherited a patch for a different command.  A capture here
+	-- could omit changes that are already present in the parent.
 	if marker and marker ~= "" then
-		warn("refusing to capture an environment patch in an already-patched environment; " ..
-			"start a fresh shell that has not inherited a patch")
+		warn("this shell inherited an environment patch for a different command, so the patch for " ..
+			"rtpax.env_patch_command cannot be captured here; start a fresh shell that has not inherited a patch")
 		return
 	end
 
@@ -534,7 +551,7 @@ local function initialize()
 		end
 	end
 	local cache_path = cache_path_for(before, input_names, command)
-	if not apply_changes(changes, applied_check) then
+	if not apply_changes(changes, applied_check, command) then
 		return
 	end
 	if not write_cache(cache_path, command, changes) then
@@ -608,3 +625,15 @@ clink.argmatcher("env_patch"):addarg({ "clear-cache" }):addflags("--all"):nofile
 -- run so custom settings can be discovered.  Only perform startup work in an
 -- actual interactive Clink session.
 clink.onbeginedit(initialize)
+
+if clink.onprovideline then
+	clink.onprovideline(function()
+		if refresh_pending then
+			refresh_pending = false
+			return " "
+		end
+	end)
+	-- Any command line refreshes the snapshot too, for example when another
+	-- script's onprovideline line runs first.
+	clink.onendedit(function() refresh_pending = false end)
+end
