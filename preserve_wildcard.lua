@@ -1,6 +1,6 @@
 settings.add("rtpax.preserve_wildcard", true, "Keep wildcards in partial completions",
 	"Tab fills in the shared part of the matches but keeps the wildcards, e.g. f*.json becomes file*.json.\n"
-	.. "Requires match.wild. Used when Tab is bound to complete; see the README for custom Tab bindings.")
+	.. "Requires match.wild. Applies to keys bound to complete when the script loads.")
 settings.add("rtpax.preserve_wildcard_suffix", true, "Also fill in shared endings",
 	"For example, Ford*ser can become Ford*Parser. Requires rtpax.preserve_wildcard.")
 
@@ -16,6 +16,7 @@ local function load_module(name)
 end
 
 local highlight = load_module("rtpax_wildcard_highlight")
+local rebind = load_module("rtpax_rebind")
 
 local function invoke(command)
 	local result = rl.invokecommand(command)
@@ -25,6 +26,8 @@ end
 local function capture_matches(matches)
 	if active then
 		active.matches = matches
+		-- Collecting matches for a highlighted listing: suppress the plain one.
+		if active.collect then return {} end
 	end
 end
 
@@ -452,13 +455,31 @@ function rtpax_preserve_wildcard.complete(buffer, line_state)
 	if not succeeded then buffer:ding() end
 end
 
-clink.onbeginedit(function() previous = nil end)
-
-local binding = [["luafunc:rtpax_preserve_wildcard.complete"]]
-rl.describemacro(binding, "Complete, applying matched portions and preserving unresolved wildcard constraints")
-for _, keymap in ipairs({ "emacs", "vi-insert", "vi-command" }) do
-	local current = rl.getbinding([["\C-i"]], keymap)
-	if current == "complete" or current == [["luafunc:rtpax_globstar.complete"]] then
-		rl.setbinding([["\C-i"]], binding, keymap)
+function rtpax_preserve_wildcard.list(buffer, line_state)
+	if rtpax_globstar and rtpax_globstar.try_complete(buffer, line_state, true) then return end
+	local context = settings.get("match.wild") and get_context(buffer, line_state)
+	if context and highlight and highlight.enabled() and highlight.has_pattern(context.word) then
+		context.collect = true
+		active = context
+		local ok, err = pcall(invoke, "possible-completions")
+		active = nil
+		if not ok then error(err, 0) end
+		if list_highlighted(buffer, context, context.matches) then return end
+		-- Too few matches to highlight: fall through to the native listing.
 	end
+	if not invoke("possible-completions") then buffer:ding() end
 end
+
+local bindings = {
+	complete = [["luafunc:rtpax_preserve_wildcard.complete"]],
+	["possible-completions"] = [["luafunc:rtpax_preserve_wildcard.list"]],
+	[ [["luafunc:rtpax_globstar.complete"]] ] = [["luafunc:rtpax_preserve_wildcard.complete"]],
+	[ [["luafunc:rtpax_globstar.list"]] ] = [["luafunc:rtpax_preserve_wildcard.list"]],
+}
+rl.describemacro(bindings.complete, "Complete, applying matched portions and preserving unresolved wildcard constraints")
+rl.describemacro(bindings["possible-completions"], "List possible completions, highlighting wildcard patterns")
+-- Take over every key bound to the native commands (or to the globstar
+-- wrappers, which these call), in every keymap. Only at load, so keys bound
+-- to the native commands later stay native.
+if rebind then rebind(bindings) end
+clink.onbeginedit(function() previous = nil end)

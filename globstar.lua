@@ -1,6 +1,6 @@
 settings.add("rtpax.globstar", true, "Complete ** across directory levels",
 	"A ** path component matches zero or more directories. Requires match.wild.\n"
-	.. "Used when Tab is bound to complete; see the README for custom Tab bindings.")
+	.. "Applies to keys bound to complete or possible-completions when the script loads.")
 settings.add("rtpax.globstar_depth", 32, "Maximum directory depth for **",
 	"0 searches only the directory before the **.")
 
@@ -15,6 +15,7 @@ local function load_module(name)
 end
 
 local highlight = load_module("rtpax_wildcard_highlight")
+local rebind = load_module("rtpax_rebind")
 
 local function invoke(command, count)
 	local result = rl.invokecommand(command, count)
@@ -212,7 +213,8 @@ local function complete_match(buffer, start, raw, match)
 end
 
 -- Returns false without editing when this is not a globstar completion.
-function rtpax_globstar.try_complete(buffer, line_state)
+-- With list_only, lists the matches without editing the input.
+function rtpax_globstar.try_complete(buffer, line_state, list_only)
 	if not settings.get("rtpax.globstar") or not settings.get("match.wild")
 		or buffer:getanchor() then
 		previous = nil
@@ -254,8 +256,8 @@ function rtpax_globstar.try_complete(buffer, line_state)
 		return true
 	end
 	local _, last_lua = rl.getlastcommand()
-	local listing = previous and previous.line == line and previous.cursor == cursor
-		and (last_lua == "rtpax_globstar.complete" or last_lua == "rtpax_preserve_wildcard.complete")
+	local listing = list_only or (previous and previous.line == line and previous.cursor == cursor
+		and (last_lua == "rtpax_globstar.complete" or last_lua == "rtpax_preserve_wildcard.complete"))
 	previous = nil
 	matches = filter_matches(matches, listing and "?" or "\t")
 	if #matches == 0 then
@@ -263,7 +265,7 @@ function rtpax_globstar.try_complete(buffer, line_state)
 		return true
 	end
 	table.sort(matches, function(a, b) return string.comparematches(a.match, a.type, b.match, b.type) end)
-	if #matches == 1 then
+	if #matches == 1 and not list_only then
 		complete_match(buffer, start, raw, matches[1])
 		return true
 	end
@@ -319,11 +321,19 @@ function rtpax_globstar.complete(buffer, line_state)
 	end
 end
 
-clink.onbeginedit(function() previous = nil end)
-local binding = [["luafunc:rtpax_globstar.complete"]]
-rl.describemacro(binding, "Complete paths, expanding whole-component ** recursively")
-for _, keymap in ipairs({ "emacs", "vi-insert", "vi-command" }) do
-	if rl.getbinding([["\C-i"]], keymap) == "complete" then
-		rl.setbinding([["\C-i"]], binding, keymap)
+function rtpax_globstar.list(buffer, line_state)
+	if not rtpax_globstar.try_complete(buffer, line_state, true) then
+		if not invoke("possible-completions") then buffer:ding() end
 	end
 end
+
+local bindings = {
+	complete = [["luafunc:rtpax_globstar.complete"]],
+	["possible-completions"] = [["luafunc:rtpax_globstar.list"]],
+}
+rl.describemacro(bindings.complete, "Complete paths, expanding whole-component ** recursively")
+rl.describemacro(bindings["possible-completions"], "List possible completions, expanding whole-component ** recursively")
+-- Take over every key bound to the native commands, in every keymap. Only at
+-- load, so keys bound to the native commands later stay native.
+if rebind then rebind(bindings) end
+clink.onbeginedit(function() previous = nil end)
