@@ -4,10 +4,11 @@
 -- macros such as [["luafunc:name"]]. Clink can only list the keys of the
 -- current keymap, so those keys (plus Tab and Alt-=, the usual defaults) are
 -- checked in each keymap and rebound wherever they are bound to a `from`.
+-- `extra_keys` optionally lists more keys to check (same quoted form).
 local keymaps = { "emacs", "vi-insert", "vi-command" }
 local defaults = { [["\C-i"]], [["\M-="]] }
 
-return function(map)
+return function(map, extra_keys)
 	local keys, seen = {}, {}
 	local function add(key)
 		if not seen[key] then
@@ -16,6 +17,7 @@ return function(map)
 		end
 	end
 	for _, key in ipairs(defaults) do add(key) end
+	for _, key in ipairs(extra_keys or {}) do add(key) end
 	if rl.getcommandbindings then
 		for from in pairs(map) do
 			local info = rl.getcommandbindings(from, true)

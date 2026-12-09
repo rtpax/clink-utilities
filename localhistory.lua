@@ -8,9 +8,19 @@ settings.add(
 	"rtpax.cwd_autosuggest",
 	true,
 	"Suggest commands used in the current directory",
-	"Provides the cwd_history autosuggest strategy. To use it:\n"
-	.. "clink set autosuggest.strategy cwd_history history completion"
+	"Provides the cwd_history and cwd_quoted_history autosuggest strategies. To use them:\n"
+	.. "clink set autosuggest.strategy cwd_quoted_history history quoted_history completion"
 )
+
+local function load_module(name)
+	-- Shared code lives in the modules directory beside this script.
+	if clink.addpackagepath then clink.addpackagepath() end
+	local ok, result = pcall(require, name)
+	if ok then return result end
+	if not tostring(result):find("module '" .. name .. "' not found", 1, true) then error(result, 0) end
+end
+
+local quoted = load_module("rtpax_quoted_history")
 
 local baseline_stream_name = "rtpax.localhistory.baseline.v2"
 local commands_stream_name = "rtpax.localhistory.commands.v2"
@@ -414,8 +424,39 @@ local function suggest_cwd(_, line_state, _, limit)
 	end
 end
 
+-- Like cwd_history, but quotes don't have to match what was typed.
+local function suggest_cwd_quoted(_, line_state, _, limit)
+	if limit or not quoted or not cwd_enabled() then
+		return
+	end
+	local text = line_state:getline()
+	local dir = os.getcwd()
+	if text == "" or not dir then
+		return
+	end
+
+	load_cwd_history()
+	local list = cwd_lists[cwd_key(dir)]
+	if not list then
+		return
+	end
+	refresh_history_lines()
+	local ignore_case = quoted.caseless()
+	local key = quoted.strip(text, ignore_case)
+	for index = #list, 1, -1 do
+		local candidate = list[index].line
+		if history_lines[candidate] and quoted.strip(candidate, ignore_case):sub(1, #key) == key then
+			local suggestion = quoted.match(text, candidate, ignore_case)
+			if suggestion then
+				return suggestion, 1
+			end
+		end
+	end
+end
+
 if clink.suggester then
 	clink.suggester("cwd_history").suggest = suggest_cwd
+	clink.suggester("cwd_quoted_history").suggest = suggest_cwd_quoted
 end
 
 clink.onbeginedit(function()

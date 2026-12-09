@@ -2,7 +2,7 @@ settings.add("rtpax.preserve_wildcard", true, "Keep wildcards in partial complet
 	"Tab fills in the shared part of the matches but keeps the wildcards, e.g. f*.json becomes file*.json.\n"
 	.. "Requires match.wild. Applies to keys bound to complete when the script loads.")
 settings.add("rtpax.preserve_wildcard_suffix", true, "Also fill in shared endings",
-	"For example, Ford*ser can become Ford*Parser. Requires rtpax.preserve_wildcard.")
+	"For example, Acme*ser can become Acme*Parser. Requires rtpax.preserve_wildcard.")
 
 local active
 local previous
